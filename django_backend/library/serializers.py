@@ -36,7 +36,7 @@ class GamePayloadSerializer(serializers.Serializer):
 
 
 def public_url(game):
-    return f"https://jens246.github.io/jeopardy/?game={game.id}"
+    return f"https://jens246.github.io/jeopardy/#/public/{game.id}/play"
 
 
 def game_payload(game):

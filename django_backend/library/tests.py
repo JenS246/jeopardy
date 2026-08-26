@@ -38,6 +38,7 @@ class GamePermissionTests(APITestCase):
         response = self.client.post(reverse("games"), {"action": "save", "game": payload}, format="json")
         self.assertEqual(200, response.status_code)
         self.assertTrue(response.data["isPublic"])
+        self.assertEqual(f"https://jens246.github.io/jeopardy/#/public/{payload['id']}/play", response.data["publicUrl"])
 
         self.client.force_authenticate(self.other)
         self.assertEqual([], self.client.get(reverse("games")).data["games"])

@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
+import { matchPath, useLocation, useNavigate } from "react-router-dom";
 import * as api from "./api.js";
+import * as gemini from "./gemini.js";
 
 const VALUES = [100, 200, 300, 400, 500];
 const blankGame = () => ({
@@ -12,10 +14,20 @@ const blankGame = () => ({
 });
 
 function normalize(game) {
-  const copy = structuredClone(game);
-  copy.isPublic ??= true;
-  copy.categories?.forEach((category) => category.clues?.forEach((clue) => { clue.used = false; }));
-  return copy;
+  const base = blankGame();
+  const source = structuredClone(game || {});
+  return {
+    ...base, ...source, id: source.id || base.id, isPublic: source.isPublic ?? true,
+    categories: Array.from({ length: 5 }, (_, categoryIndex) => ({
+      name: source.categories?.[categoryIndex]?.name || `Category ${categoryIndex + 1}`,
+      clues: VALUES.map((value, clueIndex) => ({
+        clue: source.categories?.[categoryIndex]?.clues?.[clueIndex]?.clue || "",
+        response: source.categories?.[categoryIndex]?.clues?.[clueIndex]?.response || "",
+        notes: source.categories?.[categoryIndex]?.clues?.[clueIndex]?.notes || "",
+        value, used: false,
+      })),
+    })),
+  };
 }
 
 function Login({ onLogin, onRegister, onGuest }) {
@@ -69,15 +81,16 @@ function Header({ user, guest, onHome, onNew, onSettings, onLogout }) {
   </header>;
 }
 
-function Library({ games, guest, loading, onEdit, onPlay, onDelete, onNew, onCopy }) {
+function Library({ games, guest, loading, generating, onGenerate, onEdit, onPlay, onDelete, onNew, onCopy }) {
   const [query, setQuery] = useState("");
+  const [prompt, setPrompt] = useState("");
   const filtered = useMemo(() => games.filter((g) => JSON.stringify(g).toLowerCase().includes(query.toLowerCase())), [games, query]);
   return <>
     <section className="hero">
       <div><p className="eyebrow">{guest ? "PUBLIC GAME LIBRARY" : "YOUR CLASSROOM GAME STUDIO"}</p>
       <h1>{guest ? "Pick a board and start playing." : "Turn any lesson into a game board."}</h1>
-      <p>{guest ? "Public games are read-only. Sign in to build and publish your own." : "Create a polished five-category review game, make it public, and share it with any classroom."}</p>
-      {!guest && <button className="primary" onClick={onNew}>Create a game</button>}</div>
+      <p>{guest ? "Public games are read-only. Sign in to build and publish your own." : "Describe the lesson and Gemini will draft all 25 clues. Review every square before publishing."}</p>
+      {!guest && <div className="prompt-card"><label htmlFor="game-prompt">What should this game cover?</label><textarea id="game-prompt" rows="3" value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="For example: civil procedure for first-year paralegal students" /><div className="prompt-actions"><span>5 categories • 25 clues</span><button className="primary" disabled={generating || !prompt.trim()} onClick={() => onGenerate(prompt)}>{generating ? "Building…" : "Build with AI"}</button></div><button className="text-button" onClick={onNew}>Or start with a blank game →</button></div>}</div>
       <div className="mini-board" aria-hidden="true">{["ANIMALS", "WORLD", "SCIENCE", "BOOKS", "FOOD", ...VALUES.flatMap((v) => Array(5).fill(`$${v}`))].map((v, i) => <span key={i}>{v}</span>)}</div>
     </section>
     <section className="library-section">
@@ -94,8 +107,11 @@ function Library({ games, guest, loading, onEdit, onPlay, onDelete, onNew, onCop
   </>;
 }
 
-function Editor({ game, setGame, onSave, onPreview, saving }) {
+function Editor({ game, setGame, onBack, onSave, onPreview, onAiEdit, saving }) {
   const [categoryIndex, setCategoryIndex] = useState(0);
+  const [instruction, setInstruction] = useState("");
+  const [assistantMessage, setAssistantMessage] = useState("Ask for a targeted change, such as “Make the $400 and $500 clues harder.”");
+  const [assistantBusy, setAssistantBusy] = useState(false);
   const category = game.categories[categoryIndex];
   function updateCategory(field, value) {
     const next = structuredClone(game); next.categories[categoryIndex][field] = value; setGame(next);
@@ -103,13 +119,22 @@ function Editor({ game, setGame, onSave, onPreview, saving }) {
   function updateClue(index, field, value) {
     const next = structuredClone(game); next.categories[categoryIndex].clues[index][field] = value; setGame(next);
   }
+  async function applyAiEdit(event) {
+    event.preventDefault();
+    if (!instruction.trim()) return;
+    setAssistantBusy(true); setAssistantMessage("Updating the complete draft…");
+    try { await onAiEdit(instruction, categoryIndex); setInstruction(""); setAssistantMessage("Done. Review the revised clues before saving."); }
+    catch (error) { setAssistantMessage(error.message); }
+    finally { setAssistantBusy(false); }
+  }
   return <section className="editor-page">
+    <button className="editor-back" onClick={onBack}>← My games</button>
     <div className="editor-heading"><div><p className="eyebrow">GAME EDITOR</p><input className="title-input" value={game.title} onChange={(e) => setGame({ ...game, title: e.target.value })} /><input className="subtitle-input" value={game.subtitle} onChange={(e) => setGame({ ...game, subtitle: e.target.value })} placeholder="Optional subtitle" /></div>
     <div className="editor-actions"><label className="visibility"><input type="checkbox" checked={game.isPublic} onChange={(e) => setGame({ ...game, isPublic: e.target.checked })} /><span><strong>Public game</strong><small>Anyone with the link can play</small></span></label><button className="secondary" onClick={onPreview}>Preview</button><button className="primary" onClick={onSave} disabled={saving}>{saving ? "Saving…" : game.isPublic ? "Save & publish" : "Save privately"}</button></div></div>
     <div className="editor-workspace"><aside className="category-nav"><p>Categories</p>{game.categories.map((c, i) => <button className={i === categoryIndex ? "active" : ""} key={i} onClick={() => setCategoryIndex(i)}><span>{i + 1}</span><strong>{c.name || `Category ${i + 1}`}</strong></button>)}</aside>
     <section className="category-panel"><div className="category-heading"><span>CATEGORY {categoryIndex + 1}</span><input value={category.name} onChange={(e) => updateCategory("name", e.target.value)} /><small>Difficulty increases from $100 to $500.</small></div>
     <div className="clue-list">{category.clues.map((clue, i) => <article className="clue-editor" key={i}><div className="value-badge">${VALUES[i]}</div><div><label>Clue<textarea rows="2" value={clue.clue} onChange={(e) => updateClue(i, "clue", e.target.value)} /></label><label>Correct response<input value={clue.response} onChange={(e) => updateClue(i, "response", e.target.value)} /></label><details><summary>Instructor note</summary><textarea rows="2" value={clue.notes || ""} onChange={(e) => updateClue(i, "notes", e.target.value)} /></details></div></article>)}</div></section>
-    <aside className="editor-help"><div className="assistant-mark">✦</div><h3>Publishing</h3><p>Public games get a shareable read-only link. Private games stay in your account.</p><p>Complete all 25 clues before saving.</p></aside></div>
+    <aside className="editor-help ai-assistant"><div className="assistant-mark">✦</div><h3>Game assistant</h3><strong>Focused: {category.name}</strong><p>{assistantMessage}</p><form onSubmit={applyAiEdit}><textarea rows="4" value={instruction} onChange={(e) => setInstruction(e.target.value)} placeholder="Replace this category with famous court cases" /><button className="primary wide" disabled={assistantBusy || !instruction.trim()}>{assistantBusy ? "Working…" : "Apply AI edit"}</button></form><small>Gemini receives the current draft and your instruction. Review all changes.</small></aside></div>
   </section>;
 }
 
@@ -130,6 +155,8 @@ function Play({ game: initial, onBack, guest }) {
 }
 
 function Settings({ onClose }) {
+  const [apiKey, setApiKey] = useState(() => localStorage.getItem("jeopardy-gemini-key") || "");
+  const [keyMessage, setKeyMessage] = useState("");
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -150,7 +177,7 @@ function Settings({ onClose }) {
     finally { setBusy(false); }
   }
   return <div className="modal"><div className="settings"><button className="close" onClick={onClose}>×</button>
-    <p className="eyebrow">ACCOUNT SETTINGS</p><h2>Security</h2>
+    <p className="eyebrow">ACCOUNT SETTINGS</p><h2>Security & AI</h2>
     <form onSubmit={updatePassword}><h3>Change password</h3><label>Current password<input type="password" autoComplete="current-password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} /></label>
     <label>New password<input type="password" autoComplete="new-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} /></label>
     <p className="muted password-help">Use at least 12 characters. Avoid common passwords and passwords similar to your username.</p>
@@ -158,32 +185,95 @@ function Settings({ onClose }) {
     <button className="primary wide" disabled={busy || !currentPassword || !newPassword || !confirmPassword}>{busy ? "Updating…" : "Update password"}</button>
     {error && <p className="form-error" role="alert">{error}</p>}
     {message && <p className="settings-message" role="status">{message}</p>}</form>
+    <hr /><h3>AI game builder</h3><label>Gemini API key<input type="password" value={apiKey} onChange={(e) => { setApiKey(e.target.value); setKeyMessage(""); }} placeholder="Paste your Gemini API key" /></label><p className="muted password-help">Saved only in this browser. It is sent directly to Google when you build or revise a game; it never passes through this server.</p><button className="secondary wide" onClick={() => { localStorage.setItem("jeopardy-gemini-key", apiKey.trim()); setKeyMessage("Gemini API key saved in this browser."); }}>Save API key</button>{keyMessage && <p className="settings-message" role="status">{keyMessage}</p>}
   </div></div>;
 }
 
 export default function App() {
-  const params = new URLSearchParams(location.search); const sharedId = params.get("game");
-  const [user, setUser] = useState(undefined); const [guest, setGuest] = useState(Boolean(sharedId));
-  const [view, setView] = useState("home"); const [games, setGames] = useState([]); const [game, setGame] = useState(null);
-  const [loading, setLoading] = useState(true); const [saving, setSaving] = useState(false); const [notice, setNotice] = useState(""); const [settings, setSettings] = useState(false);
-  useEffect(() => { api.me().then((me) => { setUser(me); if (me) setGuest(false); }).finally(() => setLoading(false)); }, []);
-  useEffect(() => { if (user || guest) loadGames(); }, [user, guest]);
-  async function loadGames() { setLoading(true); try { const data = user ? await api.listMine() : await api.listPublic(sharedId); setGames(data.games || []); if (sharedId && data.games?.[0]) { setGame(data.games[0]); setView("play"); } } catch (e) { setNotice(e.message); } finally { setLoading(false); } }
-  async function doLogin(username, password) { const me = await api.login(username, password); setUser(me); setGuest(false); }
-  async function doRegister(username, password) { const me = await api.register(username, password); setUser(me); setGuest(false); }
-  async function doLogout() { await api.logout(); setUser(null); setGuest(false); setView("home"); history.replaceState({}, "", location.pathname); }
-  function startEdit(next) { setGame(normalize(next)); setView("editor"); scrollTo(0, 0); }
-  async function save() { if (!game.title.trim() || game.categories.some((c) => !c.name.trim() || c.clues.some((q) => !q.clue.trim() || !q.response.trim()))) { setNotice("Complete the title, categories, clues, and responses before saving."); return; } setSaving(true); try { const result = await api.saveGame(game); setNotice(result.publicUrl ? "Published. Share link copied to your clipboard." : "Saved privately."); if (result.publicUrl) await navigator.clipboard.writeText(result.publicUrl).catch(() => {}); await loadGames(); setView("home"); } catch (e) { setNotice(e.message); } finally { setSaving(false); } }
-  async function remove(target) { if (!confirm(`Delete “${target.title}”? This cannot be undone.`)) return; try { await api.deleteGame(target.id); await loadGames(); } catch (e) { setNotice(e.message); } }
+  const navigate = useNavigate();
+  const route = useLocation();
+  const legacySharedId = new URLSearchParams(window.location.search).get("game");
+  const publicPlay = matchPath("/public/:id/play", route.pathname);
+  const privatePlay = matchPath("/games/:id/play", route.pathname);
+  const editorRoute = matchPath("/games/:id/edit", route.pathname);
+  const isPublicArea = route.pathname === "/public" || Boolean(publicPlay);
+  const isSettings = route.pathname === "/settings";
+  const [user, setUser] = useState(undefined);
+  const [games, setGames] = useState([]); const [game, setGame] = useState(null);
+  const [loading, setLoading] = useState(true); const [saving, setSaving] = useState(false); const [generating, setGenerating] = useState(false); const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    api.me().then((me) => {
+      setUser(me);
+      if (legacySharedId) navigate(`/public/${legacySharedId}/play`, { replace: true });
+      else if (me && route.pathname === "/") navigate("/games", { replace: true });
+    }).finally(() => setLoading(false));
+  }, []);
+
+  useEffect(() => {
+    if (isPublicArea) loadGames(true, publicPlay?.params.id);
+    else if (user) loadGames(false);
+    else if (user === null) { setGames([]); setLoading(false); }
+  }, [user, isPublicArea, publicPlay?.params.id]);
+
+  useEffect(() => {
+    if (!editorRoute) return;
+    if (editorRoute.params.id === "new") {
+      if (!game) setGame(blankGame());
+      return;
+    }
+    const saved = games.find((candidate) => candidate.id === editorRoute.params.id);
+    if (saved && game?.id !== saved.id) setGame(normalize(saved));
+  }, [editorRoute?.params.id, games]);
+
+  async function loadGames(publicMode, gameId) {
+    setLoading(true);
+    try { const data = publicMode ? await api.listPublic(gameId) : await api.listMine(); setGames(data.games || []); }
+    catch (e) { setNotice(e.message); }
+    finally { setLoading(false); }
+  }
+  async function doLogin(username, password) { const me = await api.login(username, password); setUser(me); navigate("/games", { replace: true }); }
+  async function doRegister(username, password) { const me = await api.register(username, password); setUser(me); navigate("/games", { replace: true }); }
+  async function doLogout() { await api.logout(); setUser(null); setGames([]); setGame(null); navigate("/", { replace: true }); }
+  function startEdit(next, isNew = false) { const draft = normalize(next); setGame(draft); navigate(`/games/${isNew ? "new" : next.id}/edit`, { state: { from: route.pathname } }); scrollTo(0, 0); }
+  function requireGeminiKey(returnTo) {
+    const apiKey = localStorage.getItem("jeopardy-gemini-key")?.trim();
+    if (apiKey) return apiKey;
+    setNotice("Add your Gemini API key in Settings to use the AI builder.");
+    navigate("/settings", { state: { from: returnTo } });
+    return null;
+  }
+  async function generateDraft(prompt) {
+    const apiKey = requireGeminiKey("/games"); if (!apiKey) return;
+    setGenerating(true); setNotice("");
+    try { const generated = await gemini.generateGame(apiKey, prompt); startEdit(normalize(generated), true); }
+    catch (error) { setNotice(error.message); }
+    finally { setGenerating(false); }
+  }
+  async function reviseDraft(instruction, categoryIndex) {
+    const apiKey = requireGeminiKey(route.pathname); if (!apiKey) throw new Error("Add your Gemini API key in Settings, then return to the editor.");
+    const revised = await gemini.reviseGame(apiKey, instruction, game, categoryIndex);
+    setGame(normalize({ ...revised, id: game.id, createdAt: game.createdAt, updatedAt: game.updatedAt, isPublic: game.isPublic }));
+  }
+  async function save() { if (!game.title.trim() || game.categories.some((c) => !c.name.trim() || c.clues.some((q) => !q.clue.trim() || !q.response.trim()))) { setNotice("Complete the title, categories, clues, and responses before saving."); return; } setSaving(true); try { const result = await api.saveGame(game); setNotice(result.publicUrl ? "Published. Share link copied to your clipboard." : "Saved privately."); if (result.publicUrl) await navigator.clipboard.writeText(result.publicUrl).catch(() => {}); await loadGames(false); navigate("/games", { replace: true }); } catch (e) { setNotice(e.message); } finally { setSaving(false); } }
+  async function remove(target) { if (!confirm(`Delete “${target.title}”? This cannot be undone.`)) return; try { await api.deleteGame(target.id); await loadGames(false); } catch (e) { setNotice(e.message); } }
   function copy(target) { navigator.clipboard.writeText(target.publicUrl).then(() => setNotice("Share link copied.")).catch(() => setNotice(target.publicUrl)); }
+
+  const guest = isPublicArea;
+  const playId = publicPlay?.params.id || privatePlay?.params.id;
+  const playGame = game?.id === playId ? game : games.find((candidate) => candidate.id === playId);
+  const editorGame = editorRoute && (editorRoute.params.id === "new" ? game : game?.id === editorRoute.params.id ? game : games.find((candidate) => candidate.id === editorRoute.params.id));
+  const isPlay = Boolean(publicPlay || privatePlay);
+
   if (loading && user === undefined) return <div className="splash"><div className="brand-mark large">J!</div><p>Opening your studio…</p></div>;
-  if (!user && !guest) return <Login onLogin={doLogin} onRegister={doRegister} onGuest={() => setGuest(true)} />;
-  return <main className={view === "play" ? "app-shell play-shell" : "app-shell"}>
-    <Header user={user} guest={guest} onHome={() => { setView("home"); setGame(null); }} onNew={() => startEdit(blankGame())} onSettings={() => setSettings(true)} onLogout={doLogout} />
+  if (!user && !guest) return <Login onLogin={doLogin} onRegister={doRegister} onGuest={() => navigate("/public")} />;
+  return <main className={isPlay ? "app-shell play-shell" : "app-shell"}>
+    <Header user={user} guest={guest} onHome={() => { setGame(null); navigate(guest ? "/public" : "/games"); }} onNew={() => startEdit(blankGame(), true)} onSettings={() => navigate("/settings", { state: { from: route.pathname } })} onLogout={doLogout} />
     {notice && <div className="notice"><span>{notice}</span><button onClick={() => setNotice("")}>×</button></div>}
-    {view === "home" && <Library games={games} guest={guest} loading={loading} onEdit={startEdit} onPlay={(g) => { setGame(g); setView("play"); }} onDelete={remove} onNew={() => startEdit(blankGame())} onCopy={copy} />}
-    {view === "editor" && game && <Editor game={game} setGame={setGame} onSave={save} onPreview={() => setView("play")} saving={saving} />}
-    {view === "play" && game && <Play game={game} guest={guest} onBack={() => setView(user && game?.title === "Untitled game" ? "editor" : "home")} />}
-    {settings && <Settings onClose={() => setSettings(false)} />}
+    {!isPlay && !editorRoute && !isSettings && <Library games={games} guest={guest} loading={loading} generating={generating} onGenerate={generateDraft} onEdit={startEdit} onPlay={(target) => { setGame(target); navigate(`${guest ? "/public" : "/games"}/${target.id}/play`, { state: { from: guest ? "/public" : "/games" } }); }} onDelete={remove} onNew={() => startEdit(blankGame(), true)} onCopy={copy} />}
+    {editorRoute && editorGame && <Editor game={editorGame} setGame={setGame} onBack={() => route.state?.from ? navigate(-1) : navigate("/games", { replace: true })} onSave={save} onPreview={() => navigate(`/games/${editorGame.id}/play`, { state: { from: route.pathname } })} onAiEdit={reviseDraft} saving={saving} />}
+    {isPlay && playGame && <Play key={`${guest ? "public" : "private"}-${playGame.id}`} game={playGame} guest={guest} onBack={() => route.state?.from ? navigate(-1) : navigate(guest ? "/public" : "/games", { replace: true })} />}
+    {(isPlay || editorRoute) && !loading && !(playGame || editorGame) && <section className="route-empty"><h2>Game not found</h2><button className="primary" onClick={() => navigate(guest ? "/public" : "/games")}>Back to games</button></section>}
+    {isSettings && <Settings onClose={() => route.state?.from ? navigate(-1) : navigate("/games", { replace: true })} />}
   </main>;
 }
