@@ -27,7 +27,8 @@ class GamePayloadSerializer(serializers.Serializer):
     createdAt = serializers.DateTimeField(required=False)
     updatedAt = serializers.DateTimeField(required=False)
     categories = CategorySerializer(many=True)
-    isPublic = serializers.BooleanField(required=False, default=True)
+    visibility = serializers.ChoiceField(choices=["private", "unlisted", "public"], required=False)
+    isPublic = serializers.BooleanField(required=False)
 
     def validate_categories(self, value):
         if len(value) != 5:
@@ -35,7 +36,11 @@ class GamePayloadSerializer(serializers.Serializer):
         return value
 
     def validate(self, data):
-        if data.get("isPublic"):
+        visibility = data.get("visibility")
+        if not visibility:
+            visibility = "public" if data.get("isPublic", False) else "private"
+        data["visibility"] = visibility
+        if visibility != "private":
             complete = bool(data.get("title", "").strip()) and all(
                 category["name"].strip() and all(clue["clue"].strip() and clue["response"].strip() for clue in category["clues"])
                 for category in data.get("categories", [])
@@ -50,12 +55,14 @@ def public_url(game):
 
 
 def game_payload(game):
+    visibility = "public" if game.is_public and game.is_listed else "unlisted" if game.is_public else "private"
     payload = dict(game.game_data)
     payload.update({
         "id": str(game.id), "title": game.title, "subtitle": game.subtitle,
         "createdAt": game.created_at.isoformat().replace("+00:00", "Z"),
         "updatedAt": game.updated_at.isoformat().replace("+00:00", "Z"),
-        "isPublic": game.is_public, "publicUrl": public_url(game) if game.is_public else None,
+        "visibility": visibility, "isPublic": game.is_public,
+        "publicUrl": public_url(game) if game.is_public else None,
     })
     return payload
 
@@ -74,7 +81,9 @@ def save_payload(owner, payload):
     game.subtitle = data.get("subtitle", "")
     game.created_at = data.get("createdAt") or now
     game.updated_at = now
-    game.is_public = data.get("isPublic", True)
+    visibility = data["visibility"]
+    game.is_public = visibility != "private"
+    game.is_listed = visibility == "public"
     game.published_at = now if game.is_public and not game.published_at else game.published_at
     if not game.is_public:
         game.published_at = None

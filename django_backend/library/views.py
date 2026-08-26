@@ -25,7 +25,8 @@ class GameLibraryView(APIView):
         action = request.data.get("action")
         if action == "save" and request.data.get("game"):
             game = save_payload(request.user, request.data["game"])
-            return Response({"ok": True, "id": str(game.id), "updatedAt": game_payload(game)["updatedAt"], "isPublic": game.is_public, "publicUrl": game_payload(game)["publicUrl"]})
+            saved = game_payload(game)
+            return Response({"ok": True, "id": str(game.id), "updatedAt": saved["updatedAt"], "visibility": saved["visibility"], "isPublic": game.is_public, "publicUrl": saved["publicUrl"]})
         if action == "delete" and request.data.get("id"):
             deleted, _ = Game.objects.filter(id=request.data["id"], owner=request.user).delete()
             return Response({"ok": True, "id": request.data["id"], "deleted": deleted > 0})
@@ -35,7 +36,7 @@ class GameLibraryView(APIView):
 class PublicGameListView(APIView):
     permission_classes = [AllowAny]
     def get(self, request):
-        games = Game.objects.filter(is_public=True)
+        games = Game.objects.filter(is_public=True, is_listed=True)
         return Response({"ok": True, "games": [game_payload(game) for game in games]})
 
 

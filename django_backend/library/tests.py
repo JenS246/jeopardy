@@ -6,7 +6,7 @@ from rest_framework.test import APITestCase
 from .models import Game
 
 
-def game_payload(game_id=None, title="Test Game"):
+def game_payload(game_id=None, title="Test Game", visibility="public"):
     return {
         "id": str(game_id or uuid.uuid4()),
         "title": title,
@@ -21,7 +21,7 @@ def game_payload(game_id=None, title="Test Game"):
             }
             for category in range(5)
         ],
-        "isPublic": True,
+        "visibility": visibility,
     }
 
 
@@ -38,6 +38,7 @@ class GamePermissionTests(APITestCase):
         response = self.client.post(reverse("games"), {"action": "save", "game": payload}, format="json")
         self.assertEqual(200, response.status_code)
         self.assertTrue(response.data["isPublic"])
+        self.assertEqual("public", response.data["visibility"])
         self.assertEqual(f"https://jens246.github.io/jeopardy/#/public/{payload['id']}/play", response.data["publicUrl"])
 
         self.client.force_authenticate(self.other)
@@ -54,24 +55,36 @@ class GamePermissionTests(APITestCase):
         self.assertEqual(401, self.client.get(reverse("games")).status_code)
 
     def test_private_game_is_not_public(self):
-        payload = game_payload()
-        payload["isPublic"] = False
+        payload = game_payload(visibility="private")
         self.client.force_authenticate(self.owner)
         self.client.post(reverse("games"), {"action": "save", "game": payload}, format="json")
         self.client.force_authenticate(None)
         self.assertEqual(404, self.client.get(reverse("public-game", args=[payload["id"]])).status_code)
 
+    def test_unlisted_game_has_direct_link_but_is_absent_from_public_list(self):
+        payload = game_payload(visibility="unlisted")
+        self.client.force_authenticate(self.owner)
+        saved = self.client.post(reverse("games"), {"action": "save", "game": payload}, format="json")
+        self.assertEqual(200, saved.status_code)
+        self.assertEqual("unlisted", saved.data["visibility"])
+        self.assertIsNotNone(saved.data["publicUrl"])
+
+        self.client.force_authenticate(None)
+        self.assertEqual([], self.client.get(reverse("public-games")).data["games"])
+        direct = self.client.get(reverse("public-game", args=[payload["id"]]))
+        self.assertEqual(200, direct.status_code)
+        self.assertEqual("unlisted", direct.data["games"][0]["visibility"])
+
     def test_incomplete_private_drafts_autosave_but_cannot_be_published(self):
-        payload = game_payload(title="")
+        payload = game_payload(title="", visibility="private")
         payload["categories"][0]["clues"][0]["clue"] = ""
         payload["categories"][0]["clues"][0]["response"] = ""
-        payload["isPublic"] = False
         self.client.force_authenticate(self.owner)
         saved = self.client.post(reverse("games"), {"action": "save", "game": payload}, format="json")
         self.assertEqual(200, saved.status_code)
         self.assertFalse(saved.data["isPublic"])
 
-        payload["isPublic"] = True
+        payload["visibility"] = "unlisted"
         rejected = self.client.post(reverse("games"), {"action": "save", "game": payload}, format="json")
         self.assertEqual(400, rejected.status_code)
         self.assertIn("Complete the title", str(rejected.data))

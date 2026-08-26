@@ -21,5 +21,7 @@ export default defineConfig({
       },
     },
   },
-  build: { outDir: "site", emptyOutDir: true },
+  // Keep hashed assets from the previous release so already-open tabs can
+  // still lazy-load PDF/DOCX extractors after a GitHub Pages deployment.
+  build: { outDir: "site", emptyOutDir: false },
 });

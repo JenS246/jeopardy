@@ -5,8 +5,13 @@ import * as gemini from "./gemini.js";
 import { extractFile, FILE_ACCEPT, formatFileSize, MAX_FILES, MAX_TOTAL_CHARACTERS } from "./fileExtract.js";
 
 const VALUES = [100, 200, 300, 400, 500];
+const VISIBILITY = {
+  private: { label: "Private", description: "Only you can open this game", icon: "lock" },
+  unlisted: { label: "Unlisted", description: "Anyone with the link can play; not listed publicly", icon: "link" },
+  public: { label: "Public", description: "Listed in Public games; anyone can play", icon: "globe" },
+};
 const blankGame = () => ({
-  id: crypto.randomUUID(), title: "Untitled game", subtitle: "", isPublic: false,
+  id: crypto.randomUUID(), title: "Untitled game", subtitle: "", visibility: "private",
   createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   categories: Array.from({ length: 5 }, (_, category) => ({
     name: `Category ${category + 1}`,
@@ -17,8 +22,10 @@ const blankGame = () => ({
 function normalize(game) {
   const base = blankGame();
   const source = structuredClone(game || {});
+  const visibility = source.visibility || (source.isPublic ? "public" : "private");
+  delete source.isPublic;
   return {
-    ...base, ...source, id: source.id || base.id, isPublic: source.isPublic ?? false,
+    ...base, ...source, id: source.id || base.id, visibility,
     categories: Array.from({ length: 5 }, (_, categoryIndex) => ({
       name: source.categories?.[categoryIndex]?.name || `Category ${categoryIndex + 1}`,
       clues: VALUES.map((value, clueIndex) => ({
@@ -39,6 +46,16 @@ function saveSignature(game) {
   if (!game) return "";
   const { updatedAt, publicUrl, ...saveable } = game;
   return JSON.stringify(saveable);
+}
+
+function playUrl(game) {
+  return game?.publicUrl || `https://jens246.github.io/jeopardy/#/public/${game?.id}/play`;
+}
+
+function VisibilityIcon({ type }) {
+  if (type === "globe") return <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>;
+  if (type === "link") return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1.1 1.1M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1.1-1.1"/></svg>;
+  return <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>;
 }
 
 function Login({ onLogin, onRegister, onGuest }) {
@@ -92,7 +109,23 @@ function Header({ user, guest, onHome, onNew, onSettings, onLogout }) {
   </header>;
 }
 
-function Library({ games, guest, loading, generating, generationError, onGenerate, onEdit, onPlay, onDelete, onNew, onCopy }) {
+function ShareDialog({ game, complete, saving, onClose, onVisibility, onCopy }) {
+  const current = VISIBILITY[game.visibility] || VISIBILITY.private;
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const closeOnEscape = (event) => { if (event.key === "Escape") onClose(); };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => { document.body.style.overflow = previousOverflow; window.removeEventListener("keydown", closeOnEscape); };
+  }, [onClose]);
+  return <div className="modal share-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section className="share-dialog" role="dialog" aria-modal="true" aria-labelledby="share-title"><header><div><h2 id="share-title">Share “{game.title || "Untitled game"}”</h2><p>Choose who can find and play this game.</p></div><button className="close" aria-label="Close sharing" onClick={onClose}>×</button></header>
+    <div className="general-access"><h3>General access</h3><div className="access-options" role="radiogroup" aria-label="Game visibility">{Object.entries(VISIBILITY).map(([value, option]) => { const disabled = value !== "private" && !complete; return <button key={value} role="radio" aria-checked={game.visibility === value} className={game.visibility === value ? "selected" : ""} disabled={disabled} onClick={() => onVisibility(value)}><span className={`visibility-symbol ${value}`}><VisibilityIcon type={option.icon} /></span><span><strong>{option.label}</strong><small>{disabled ? "Complete all 25 clues and responses first" : option.description}</small></span><i>{game.visibility === value ? "✓" : ""}</i></button>; })}</div></div>
+    <div className={`link-access ${game.visibility === "private" ? "private" : ""}`}><span className="visibility-symbol"><VisibilityIcon type={current.icon} /></span><div><strong>{game.visibility === "private" ? "No shareable link" : "Play link"}</strong><small>{game.visibility === "private" ? "This game is visible only in your account." : playUrl(game)}</small></div>{game.visibility !== "private" && <button className="copy-link" onClick={onCopy} disabled={saving}>Copy link</button>}</div>
+    <footer><span>{saving ? "Saving access…" : "Changes save automatically"}</span><button className="primary" onClick={onClose}>Done</button></footer>
+  </section></div>;
+}
+
+function Library({ games, guest, loading, generating, generationError, onGenerate, onEdit, onPlay, onDelete, onNew, onShare }) {
   const [query, setQuery] = useState("");
   const [prompt, setPrompt] = useState("");
   const [sources, setSources] = useState([]);
@@ -132,7 +165,7 @@ function Library({ games, guest, loading, generating, generationError, onGenerat
   function drop(event) { event.preventDefault(); setDropActive(false); addFiles(event.dataTransfer.files); }
   const canGenerate = !generating && !extracting && Boolean(prompt.trim() || readySources.length);
   return <>
-    <section className="hero">
+    <section className={`hero ${guest ? "" : "studio-hero"}`}>
       <div><p className="eyebrow">{guest ? "PUBLIC GAME LIBRARY" : "YOUR CLASSROOM GAME STUDIO"}</p>
       <h1>{guest ? "Pick a board and start playing." : "Turn any lesson into a game board."}</h1>
       <p>{guest ? "Public games are read-only. Sign in to build and publish your own." : "Describe the lesson and Gemini will draft all 25 clues. Review every square before publishing."}</p>
@@ -148,15 +181,13 @@ function Library({ games, guest, loading, generating, generationError, onGenerat
       <div className="mini-board" aria-hidden="true">{["ANIMALS", "WORLD", "SCIENCE", "BOOKS", "FOOD", ...VALUES.flatMap((v) => Array(5).fill(`$${v}`))].map((v, i) => <span key={i}>{v}</span>)}</div>
     </section>
     <section className="library-section">
-      <div className="section-heading"><div><p className="eyebrow">GAME LIBRARY</p><h2>{guest ? "Public games" : "Your saved games"}</h2></div>
-      <label className="search"><span>⌕</span><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search games" /></label></div>
-      {loading ? <div className="empty-state"><p>Loading games…</p></div> : filtered.length ? <div className="game-grid">{filtered.map((game) => <article className="game-card" key={game.id}>
+      <div className="section-heading"><div><p className="eyebrow">{guest ? "GAME LIBRARY" : "RECENT"}</p><h2>{guest ? "Public games" : "Your games"}</h2></div><div className="library-tools">{!guest && <button className="secondary new-game-button" onClick={onNew}>＋ New game</button>}<label className="search"><span>⌕</span><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search games" /></label></div></div>
+      {loading ? <div className="empty-state"><p>Loading games…</p></div> : filtered.length && guest ? <div className="game-grid">{filtered.map((game) => <article className="game-card" key={game.id}>
         <div className="card-board">{game.categories.map((c, i) => <span key={i}>{c.name.slice(0, 2)}</span>)}</div>
-        <div className="card-meta"><span>{game.isPublic ? "PUBLIC" : "PRIVATE"}</span><time>{new Date(game.updatedAt).toLocaleDateString()}</time></div>
+        <div className="card-meta"><span>PUBLIC</span><time>{new Date(game.updatedAt).toLocaleDateString()}</time></div>
         <h3>{game.title}</h3><p>{game.subtitle || "Ready for class"}</p>
-        <div className="card-actions"><button className="primary" onClick={() => onPlay(game)}>Play</button>
-        {!guest && <><button className="secondary" onClick={() => onEdit(game)}>Edit</button>{game.isPublic && <button className="secondary" onClick={() => onCopy(game)}>Share</button>}<button className="danger" onClick={() => onDelete(game)}>Delete</button></>}</div>
-      </article>)}</div> : <div className="empty-state"><div className="empty-icon">✦</div><h3>{query ? "No matching games" : "No games yet"}</h3><p>{guest ? "No public games are available." : "Create your first board to get started."}</p></div>}
+        <div className="card-actions"><button className="primary" onClick={() => onPlay(game)}>Play</button></div>
+      </article>)}</div> : filtered.length ? <div className="saved-game-list"><div className="saved-list-labels"><span>Name</span><span>Access</span><span>Last modified</span><span></span></div>{filtered.map((game) => { const access = VISIBILITY[game.visibility] || VISIBILITY.private; return <article className="saved-game-row" key={game.id}><button className="saved-board" aria-label={`Edit ${game.title}`} onClick={() => onEdit(game)}>{game.categories.slice(0, 5).map((category, index) => <i key={index}>{category.name.slice(0, 1)}</i>)}</button><div className="saved-game-title"><button onClick={() => onEdit(game)}>{game.title}</button><p>{game.subtitle || "No description"}</p></div><span className={`access-chip ${game.visibility}`}><VisibilityIcon type={access.icon} />{access.label}</span><time>{new Date(game.updatedAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: new Date(game.updatedAt).getFullYear() === new Date().getFullYear() ? undefined : "numeric" })}</time><div className="saved-row-actions"><button onClick={() => onPlay(game)}>Play</button><button onClick={() => onEdit(game)}>Edit</button><button className="share-row-button" onClick={() => onShare(game)}><VisibilityIcon type="link" /> Share</button><button className="row-delete" aria-label={`Delete ${game.title}`} onClick={() => onDelete(game)}>⋮</button></div></article>; })}</div> : <div className="empty-state"><div className="empty-icon">✦</div><h3>{query ? "No matching games" : "No games yet"}</h3><p>{guest ? "No public games are available." : "Create your first board to get started."}</p>{!guest && !query && <button className="primary" onClick={onNew}>Create a game</button>}</div>}
     </section>
   </>;
 }
@@ -166,13 +197,14 @@ function Editor({ game, setGame, onBack, onPreview, onAiEdit, autosaveStatus, on
   const [instruction, setInstruction] = useState("");
   const [messages, setMessages] = useState([{ id: crypto.randomUUID(), role: "assistant", text: "Tell me what you want to change. I’ll preserve the rest of the game and return a complete revised draft." }]);
   const [assistantBusy, setAssistantBusy] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const threadRef = useRef(null);
   const category = game.categories[categoryIndex];
   const completedClues = game.categories.flatMap((item) => item.clues).filter((clue) => clue.clue.trim() && clue.response.trim()).length;
   const complete = isCompleteGame(game);
   useEffect(() => { threadRef.current?.scrollTo({ top: threadRef.current.scrollHeight, behavior: "smooth" }); }, [messages, assistantBusy]);
   function commit(next) {
-    setGame(next.isPublic && !isCompleteGame(next) ? { ...next, isPublic: false } : next);
+    setGame(next.visibility !== "private" && !isCompleteGame(next) ? { ...next, visibility: "private" } : next);
   }
   function updateCategory(field, value) {
     const next = structuredClone(game); next.categories[categoryIndex][field] = value; commit(next);
@@ -197,11 +229,12 @@ function Editor({ game, setGame, onBack, onPreview, onAiEdit, autosaveStatus, on
   return <section className="editor-page">
     <button className="editor-back" onClick={onBack}>← My games</button>
     <div className="editor-heading"><div className="editor-title-fields"><div className="editor-kicker"><span>GAME EDITOR</span><span className="completion-pill">{completedClues}/25 clues ready</span></div><label>Game title<input className="title-input" value={game.title} onChange={(e) => commit({ ...game, title: e.target.value })} placeholder="Name your game" /></label><label>Description<textarea className="subtitle-input" rows="2" value={game.subtitle} onChange={(e) => commit({ ...game, subtitle: e.target.value })} placeholder="Add a short description for players" /></label></div>
-    <div className="editor-actions"><div className={`autosave-status ${autosaveStatus}`} role="status">{autosaveStatus === "saving" ? <><i></i>Saving…</> : autosaveStatus === "error" ? <button onClick={onRetrySave}>Save failed · Retry</button> : <><span>✓</span> All changes saved</>}</div><label className={`visibility ${!complete && !game.isPublic ? "disabled" : ""}`}><input type="checkbox" checked={game.isPublic} disabled={!complete && !game.isPublic} onChange={(e) => commit({ ...game, isPublic: e.target.checked })} /><span><strong>{game.isPublic ? "Published" : "Private draft"}</strong><small>{game.isPublic ? "Anyone with the link can play" : complete ? "Turn on when you’re ready to share" : "Complete all clues to publish"}</small></span></label>{game.isPublic && <button className="secondary" onClick={onCopyLink} disabled={autosaveStatus !== "saved"}>Copy play link</button>}<button className="secondary" onClick={onPreview}>Preview game</button></div></div>
+    <div className="editor-actions"><div className={`autosave-status ${autosaveStatus}`} role="status">{autosaveStatus === "saving" ? <><i></i>Saving…</> : autosaveStatus === "error" ? <button onClick={onRetrySave}>Save failed · Retry</button> : <><span>✓</span> All changes saved</>}</div><button className="secondary" onClick={onPreview}>Preview</button><button className="share-button" onClick={() => setShareOpen(true)}><VisibilityIcon type={VISIBILITY[game.visibility]?.icon || "lock"} /><span>Share</span></button></div></div>
     <div className="editor-workspace"><aside className="category-nav"><p>Categories</p>{game.categories.map((c, i) => <button className={i === categoryIndex ? "active" : ""} key={i} onClick={() => setCategoryIndex(i)}><span>{i + 1}</span><strong>{c.name || `Category ${i + 1}`}</strong></button>)}</aside>
     <section className="category-panel"><div className="category-heading"><span>CATEGORY {categoryIndex + 1}</span><input value={category.name} onChange={(e) => updateCategory("name", e.target.value)} /><small>Difficulty increases from $100 to $500.</small></div>
     <div className="clue-list">{category.clues.map((clue, i) => <article className="clue-editor" key={i}><div className="value-badge">${VALUES[i]}</div><div><label>Clue<textarea rows="2" value={clue.clue} onChange={(e) => updateClue(i, "clue", e.target.value)} /></label><label>Correct response<input value={clue.response} onChange={(e) => updateClue(i, "response", e.target.value)} /></label><details><summary>Instructor note</summary><textarea rows="2" value={clue.notes || ""} onChange={(e) => updateClue(i, "notes", e.target.value)} /></details></div></article>)}</div></section>
     <aside className="editor-help ai-assistant"><div className="assistant-header"><div className="assistant-mark">✦</div><div><h3>Game assistant</h3><span>Gemini Flash-Lite</span></div></div><div className="focus-chip">Focused on: {category.name}</div><div className="chat-thread" ref={threadRef} aria-live="polite">{messages.map((message) => <div className={`chat-message ${message.role}`} key={message.id}>{message.text}</div>)}{assistantBusy && <div className="chat-message assistant typing" aria-label="Gemini is working"><i></i><i></i><i></i></div>}</div><div className="suggestion-row"><button onClick={() => setInstruction("Make the $400 and $500 clues harder")}>Make harder</button><button onClick={() => setInstruction("Check this category for accuracy and ambiguity")}>Check accuracy</button></div><form className="chat-composer" onSubmit={applyAiEdit}><textarea rows="2" value={instruction} onChange={(e) => setInstruction(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.currentTarget.form.requestSubmit(); } }} placeholder="Ask for a change…" aria-label="Message the game assistant" /><button aria-label="Send message" disabled={assistantBusy || !instruction.trim()}>↑</button></form><small>Enter to send • Shift+Enter for a new line. Always review AI changes.</small></aside></div>
+    {shareOpen && <ShareDialog game={game} complete={complete} saving={autosaveStatus === "saving"} onClose={() => setShareOpen(false)} onVisibility={(visibility) => commit({ ...game, visibility })} onCopy={onCopyLink} />}
   </section>;
 }
 
@@ -273,7 +306,7 @@ function GenerationOverlay({ prompt, sourceNames, onCancel }) {
 }
 
 function ConfirmDialog({ game, onCancel, onConfirm, busy }) {
-  return <div className="modal settings-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onCancel()}><div className="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="delete-title"><div className="danger-icon">!</div><h2 id="delete-title">Delete “{game.title}”?</h2><p>This permanently removes the game and its public play link.</p><div><button className="secondary" onClick={onCancel}>Keep game</button><button className="danger solid" onClick={onConfirm} disabled={busy}>{busy ? "Deleting…" : "Delete game"}</button></div></div></div>;
+  return <div className="modal settings-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onCancel()}><div className="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="delete-title"><div className="danger-icon">!</div><h2 id="delete-title">Delete “{game.title}”?</h2><p>This permanently removes the game and any play link.</p><div><button className="secondary" onClick={onCancel}>Keep game</button><button className="danger solid" onClick={onConfirm} disabled={busy}>{busy ? "Deleting…" : "Delete game"}</button></div></div></div>;
 }
 
 export default function App() {
@@ -295,6 +328,8 @@ export default function App() {
   const [generationError, setGenerationError] = useState("");
   const [pendingDelete, setPendingDelete] = useState(null);
   const [deleting, setDeleting] = useState(false);
+  const [sharingGame, setSharingGame] = useState(null);
+  const [sharingSaving, setSharingSaving] = useState(false);
   const generationController = useRef(null);
   const autosaveTimer = useRef(null);
   const gameRef = useRef(game);
@@ -420,7 +455,7 @@ export default function App() {
     const controller = new AbortController(); generationController.current = controller;
     setGenerationPrompt(prompt); setGenerationSourceNames(sources.map((source) => source.name)); setGenerationError(""); setGenerating(true); setNotice("");
     try {
-      const generated = normalize({ ...await gemini.generateGame(apiKey, prompt, sources, sourceMode, controller.signal), isPublic: false });
+      const generated = normalize({ ...await gemini.generateGame(apiKey, prompt, sources, sourceMode, controller.signal), visibility: "private" });
       let saved = false;
       try { const result = await api.saveGame(generated); lastSavedSignature.current = saveSignature(generated); updateSavedGame(generated, result); saved = true; }
       catch (saveError) { setNotice(`Your game was created, but the first autosave failed: ${saveError.message}`); }
@@ -433,10 +468,19 @@ export default function App() {
   async function reviseDraft(instruction, categoryIndex) {
     const apiKey = requireGeminiKey(); if (!apiKey) throw new Error("Add your Gemini API key in Settings, then send your message again.");
     const revised = await gemini.reviseGame(apiKey, instruction, game, categoryIndex);
-    setGame(normalize({ ...revised, id: game.id, createdAt: game.createdAt, updatedAt: game.updatedAt, isPublic: game.isPublic }));
+    setGame(normalize({ ...revised, id: game.id, createdAt: game.createdAt, updatedAt: game.updatedAt, visibility: game.visibility }));
   }
   async function remove() { if (!pendingDelete) return; setDeleting(true); try { await api.deleteGame(pendingDelete.id); setPendingDelete(null); await loadGames(false); setNotice("Game deleted."); } catch (e) { setNotice(e.message); } finally { setDeleting(false); } }
-  function copy(target) { navigator.clipboard.writeText(target.publicUrl).then(() => setNotice("Share link copied.")).catch(() => setNotice(target.publicUrl)); }
+  function copy(target) { const url = playUrl(target); navigator.clipboard.writeText(url).then(() => setNotice("Play link copied.")).catch(() => setNotice(url)); }
+  async function changeLibraryVisibility(visibility) {
+    if (!sharingGame) return;
+    const previous = sharingGame;
+    const updated = normalize({ ...sharingGame, visibility });
+    setSharingGame(updated); setSharingSaving(true);
+    try { const result = await api.saveGame(updated); updateSavedGame(updated, result); setSharingGame(normalize({ ...updated, publicUrl: result.publicUrl, updatedAt: result.updatedAt })); }
+    catch (error) { setSharingGame(previous); setNotice(`Sharing could not be updated: ${error.message}`); }
+    finally { setSharingSaving(false); }
+  }
 
   const guest = isPublicArea;
   const playId = publicPlay?.params.id || privatePlay?.params.id;
@@ -450,12 +494,13 @@ export default function App() {
   return <main className={isPlay ? "app-shell play-shell" : "app-shell"}>
     <Header user={user} guest={guest} onHome={() => { setGame(null); navigate(guest ? "/public" : "/games"); }} onNew={() => startEdit(blankGame(), true)} onSettings={() => { setSettingsTab("account"); setSettingsOpen(true); }} onLogout={doLogout} />
     {notice && <div className="notice" role="status"><span>{notice}</span><button aria-label="Dismiss message" onClick={() => setNotice("")}>×</button></div>}
-    {!isPlay && !editorRoute && <Library games={games} guest={guest} loading={loading} generating={generating} generationError={generationError} onGenerate={generateDraft} onEdit={startEdit} onPlay={(target) => { setGame(target); navigate(`${guest ? "/public" : "/games"}/${target.id}/play`, { state: { from: guest ? "/public" : "/games" } }); }} onDelete={setPendingDelete} onNew={() => startEdit(blankGame(), true)} onCopy={copy} />}
+    {!isPlay && !editorRoute && <Library games={games} guest={guest} loading={loading} generating={generating} generationError={generationError} onGenerate={generateDraft} onEdit={startEdit} onPlay={(target) => { setGame(target); navigate(`${guest ? "/public" : "/games"}/${target.id}/play`, { state: { from: guest ? "/public" : "/games" } }); }} onDelete={setPendingDelete} onNew={() => startEdit(blankGame(), true)} onShare={setSharingGame} />}
     {editorRoute && editorGame && <Editor game={editorGame} setGame={setGame} onBack={() => leaveEditor("back")} onPreview={() => leaveEditor("preview")} onAiEdit={reviseDraft} autosaveStatus={autosaveStatus} onRetrySave={() => flushAutosave().catch((error) => setNotice(`Save failed: ${error.message}`))} onCopyLink={() => copy({ publicUrl: `https://jens246.github.io/jeopardy/#/public/${editorGame.id}/play` })} />}
     {isPlay && playGame && <Play key={`${guest ? "public" : "private"}-${playGame.id}`} game={playGame} backLabel={guest ? "← Public games" : previewingFromEditor ? "← Back to editor" : "← My games"} onBack={() => route.state?.from ? navigate(-1) : navigate(guest ? "/public" : "/games", { replace: true })} />}
     {(isPlay || editorRoute) && !loading && !(playGame || editorGame) && <section className="route-empty"><h2>Game not found</h2><button className="primary" onClick={() => navigate(guest ? "/public" : "/games")}>Back to games</button></section>}
     {settingsOpen && <Settings initialTab={settingsTab} onClose={() => setSettingsOpen(false)} />}
     {generating && <GenerationOverlay prompt={generationPrompt} sourceNames={generationSourceNames} onCancel={cancelGeneration} />}
     {pendingDelete && <ConfirmDialog game={pendingDelete} busy={deleting} onCancel={() => setPendingDelete(null)} onConfirm={remove} />}
+    {sharingGame && <ShareDialog game={sharingGame} complete={isCompleteGame(sharingGame)} saving={sharingSaving} onClose={() => setSharingGame(null)} onVisibility={changeLibraryVisibility} onCopy={() => copy(sharingGame)} />}
   </main>;
 }

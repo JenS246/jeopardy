@@ -13,6 +13,7 @@ class Game(models.Model):
     updated_at = models.DateTimeField()
     game_data = models.JSONField()
     is_public = models.BooleanField(default=False)
+    is_listed = models.BooleanField(default=False)
     published_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
