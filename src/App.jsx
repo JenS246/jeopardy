@@ -226,6 +226,8 @@ export default function App() {
     if (saved && game?.id !== saved.id) setGame(normalize(saved));
   }, [editorRoute?.params.id, games]);
 
+  useEffect(() => { window.scrollTo({ top: 0, behavior: "auto" }); }, [route.pathname]);
+
   async function loadGames(publicMode, gameId) {
     setLoading(true);
     try { const data = publicMode ? await api.listPublic(gameId) : await api.listMine(); setGames(data.games || []); }
