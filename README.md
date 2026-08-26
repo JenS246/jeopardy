@@ -14,6 +14,7 @@ A React classroom-game builder with a local Django/SQLite backend. Accounts own 
 - React Router uses hash URLs so browser Back/Forward and direct links work on static GitHub Pages without rewrite rules.
 - The optional AI builder calls Gemini directly from the browser. New 25-clue boards use Gemini 3.5 Flash; focused editor revisions use the faster Gemini 3.5 Flash-Lite. The API key stays in that browser's local storage and never passes through this server.
 - Games autosave to the signed-in account after a short idle delay. Incomplete games remain private drafts; publishing is enabled only when all 25 clues and responses are complete.
+- The AI builder optionally accepts up to 10 PDF, DOCX, TXT, Markdown, CSV, or JSON source files. Text extraction happens in the browser with PDF.js and Mammoth, and users can review the exact extracted text before generating. Files are not uploaded to this server or stored with the game; the reviewed text is sent directly to Gemini only when generation starts.
 
 The public frontend URL is not a secret. Private operations still require a valid bearer token, and ownership is checked again by the backend.
 

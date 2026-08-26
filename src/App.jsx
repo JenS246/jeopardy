@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { matchPath, useLocation, useNavigate } from "react-router-dom";
 import * as api from "./api.js";
 import * as gemini from "./gemini.js";
+import { extractFile, FILE_ACCEPT, formatFileSize, MAX_FILES, MAX_TOTAL_CHARACTERS } from "./fileExtract.js";
 
 const VALUES = [100, 200, 300, 400, 500];
 const blankGame = () => ({
@@ -94,13 +95,56 @@ function Header({ user, guest, onHome, onNew, onSettings, onLogout }) {
 function Library({ games, guest, loading, generating, generationError, onGenerate, onEdit, onPlay, onDelete, onNew, onCopy }) {
   const [query, setQuery] = useState("");
   const [prompt, setPrompt] = useState("");
+  const [sources, setSources] = useState([]);
+  const [sourceMode, setSourceMode] = useState("strict");
+  const [dropActive, setDropActive] = useState(false);
+  const [sourceNotice, setSourceNotice] = useState("");
+  const fileInput = useRef(null);
   const filtered = useMemo(() => games.filter((g) => JSON.stringify(g).toLowerCase().includes(query.toLowerCase())), [games, query]);
+  const readySources = sources.filter((source) => source.status === "ready");
+  const extracting = sources.some((source) => source.status === "extracting");
+  const totalCharacters = readySources.reduce((total, source) => total + source.characters, 0);
+  async function addFiles(fileList) {
+    const incoming = Array.from(fileList || []);
+    if (!incoming.length) return;
+    setSourceNotice("");
+    const existing = new Set(sources.map((source) => `${source.name}:${source.size}`));
+    const unique = incoming.filter((file) => !existing.has(`${file.name}:${file.size}`));
+    const available = Math.max(0, MAX_FILES - sources.length);
+    const accepted = unique.slice(0, available);
+    if (unique.length > available) setSourceNotice(`You can attach up to ${MAX_FILES} files. Extra files were not added.`);
+    else if (unique.length < incoming.length) setSourceNotice("Duplicate files were skipped.");
+    let usedCharacters = totalCharacters;
+    for (const file of accepted) {
+      const id = crypto.randomUUID();
+      setSources((current) => [...current, { id, name: file.name, size: file.size, status: "extracting" }]);
+      try {
+        const extracted = await extractFile(file);
+        if (usedCharacters + extracted.characters > MAX_TOTAL_CHARACTERS) throw new Error("The combined extracted text limit is 400,000 characters. Remove another file or use a shorter document.");
+        usedCharacters += extracted.characters;
+        setSources((current) => current.map((source) => source.id === id ? { ...extracted, id, status: "ready" } : source));
+      } catch (error) {
+        setSources((current) => current.map((source) => source.id === id ? { ...source, status: "error", error: error.message || "Text extraction failed." } : source));
+      }
+    }
+  }
+  function removeSource(id) { setSources((current) => current.filter((source) => source.id !== id)); }
+  function drop(event) { event.preventDefault(); setDropActive(false); addFiles(event.dataTransfer.files); }
+  const canGenerate = !generating && !extracting && Boolean(prompt.trim() || readySources.length);
   return <>
     <section className="hero">
       <div><p className="eyebrow">{guest ? "PUBLIC GAME LIBRARY" : "YOUR CLASSROOM GAME STUDIO"}</p>
       <h1>{guest ? "Pick a board and start playing." : "Turn any lesson into a game board."}</h1>
       <p>{guest ? "Public games are read-only. Sign in to build and publish your own." : "Describe the lesson and Gemini will draft all 25 clues. Review every square before publishing."}</p>
-      {!guest && <div className="prompt-card"><label htmlFor="game-prompt">What should this game cover?</label><textarea id="game-prompt" rows="3" value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="For example: civil procedure for first-year paralegal students" /><div className="prompt-actions"><span>Gemini Flash • 5 categories • 25 clues</span><button className="primary" disabled={generating || !prompt.trim()} onClick={() => onGenerate(prompt)}>{generating ? "Building your board…" : "Build with AI"}</button></div>{generationError && <div className="builder-error" role="alert"><span>{generationError}</span><button onClick={() => onGenerate(prompt)} disabled={!prompt.trim()}>Try again</button></div>}<button className="text-button" onClick={onNew}>Or start with a blank game →</button></div>}</div>
+      {!guest && <div className="prompt-card"><label htmlFor="game-prompt">What should this game cover?</label><textarea id="game-prompt" rows="3" value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="For example: civil procedure for first-year paralegal students" />
+      <section className="source-builder" aria-labelledby="source-heading"><div className="source-heading"><div><strong id="source-heading">Source material <span>Optional</span></strong><small>Add files when you want questions grounded in your own material.</small></div>{sources.length > 0 && <span>{readySources.length}/{sources.length} ready</span>}</div>
+      <input ref={fileInput} className="visually-hidden" type="file" multiple accept={FILE_ACCEPT} onChange={(event) => { addFiles(event.target.files); event.target.value = ""; }} />
+      <div className={`source-dropzone ${dropActive ? "active" : ""}`} role="button" tabIndex="0" onClick={() => fileInput.current?.click()} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); fileInput.current?.click(); } }} onDragEnter={(event) => { event.preventDefault(); setDropActive(true); }} onDragOver={(event) => event.preventDefault()} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setDropActive(false); }} onDrop={drop}><span className="upload-icon">↑</span><div><strong>Drop files here or choose files</strong><small>PDF, Word, TXT, Markdown, CSV, or JSON · up to {MAX_FILES} files</small></div></div>
+      {sourceNotice && <p className="source-notice" role="status">{sourceNotice}</p>}
+      {sources.length > 0 && <div className="source-list">{sources.map((source) => <article className={`source-file ${source.status}`} key={source.id}><div className="source-file-main"><span className="file-type">{source.name.split(".").pop()?.slice(0, 4).toUpperCase()}</span><div><strong title={source.name}>{source.name}</strong><small>{formatFileSize(source.size)}{source.status === "ready" ? ` · ${source.detail} · ${source.words.toLocaleString()} words` : source.status === "extracting" ? " · Extracting readable text…" : " · Could not extract"}</small></div><button aria-label={`Remove ${source.name}`} onClick={() => removeSource(source.id)}>×</button></div>{source.status === "error" && <p className="source-error" role="alert">{source.error}</p>}{source.status === "ready" && <details className="extraction-review"><summary><span>Review extracted text</span><small>This is exactly what Gemini will read</small></summary><div className="extraction-content"><div><strong>Extracted from {source.name}</strong><span>{source.characters.toLocaleString()} characters</span></div><pre>{source.text}</pre>{source.warnings.length > 0 && <p>{source.warnings.join(" ")}</p>}</div></details>}</article>)}</div>}
+      {readySources.length > 0 && <><div className="source-total"><span>✓ {readySources.length} source{readySources.length === 1 ? "" : "s"} ready</span><span>{totalCharacters.toLocaleString()} extracted characters</span></div><div className="source-mode"><span>How should Gemini use these files?</span><div><button className={sourceMode === "strict" ? "active" : ""} onClick={() => setSourceMode("strict")}><strong>Sources only</strong><small>Questions must be supported by the extracted text</small></button><button className={sourceMode === "supplement" ? "active" : ""} onClick={() => setSourceMode("supplement")}><strong>Sources + general knowledge</strong><small>Use the files as a base, then fill gaps</small></button></div></div></>}
+      <p className="source-privacy"><span>⌁</span> Files stay in this browser. When you build, only the extracted text shown above is sent directly to Gemini.</p></section>
+      <div className="prompt-actions"><span>Gemini Flash • 5 categories • 25 clues</span><button className="primary" disabled={!canGenerate} onClick={() => onGenerate(prompt, readySources, sourceMode)}>{generating ? "Building your board…" : extracting ? "Reading files…" : "Build with AI"}</button></div>{generationError && <div className="builder-error" role="alert"><span>{generationError}</span><button onClick={() => onGenerate(prompt, readySources, sourceMode)} disabled={!canGenerate}>Try again</button></div>}<button className="text-button" onClick={onNew}>Or start with a blank game →</button></div>}</div>
       <div className="mini-board" aria-hidden="true">{["ANIMALS", "WORLD", "SCIENCE", "BOOKS", "FOOD", ...VALUES.flatMap((v) => Array(5).fill(`$${v}`))].map((v, i) => <span key={i}>{v}</span>)}</div>
     </section>
     <section className="library-section">
@@ -221,11 +265,11 @@ function Settings({ onClose, initialTab = "account" }) {
   </div></div>;
 }
 
-function GenerationOverlay({ prompt, onCancel }) {
-  const stages = ["Reading your topic", "Designing five categories", "Writing 25 clues", "Checking the board"];
+function GenerationOverlay({ prompt, sourceNames, onCancel }) {
+  const stages = ["Reading your request and sources", "Designing five categories", "Writing 25 clues", "Checking the board"];
   const [stage, setStage] = useState(0);
   useEffect(() => { const timer = setInterval(() => setStage((current) => Math.min(current + 1, stages.length - 1)), 2200); return () => clearInterval(timer); }, []);
-  return <div className="modal generation-backdrop"><div className="generation-card" role="status" aria-live="polite"><div className="generation-orbit"><span>✦</span></div><p className="eyebrow">GEMINI FLASH IS BUILDING</p><h2>{stages[stage]}<span className="loading-dots">…</span></h2><p className="generation-prompt">“{prompt}”</p><div className="generation-progress">{stages.map((label, index) => <div className={index <= stage ? "active" : ""} key={label}><i></i><span>{label}</span></div>)}</div><div className="board-skeleton" aria-hidden="true">{Array.from({ length: 25 }, (_, index) => <i key={index}></i>)}</div><p className="muted">This usually takes under a minute. Keep this tab open.</p><button className="secondary" onClick={onCancel}>Cancel</button></div></div>;
+  return <div className="modal generation-backdrop"><div className="generation-card" role="status" aria-live="polite"><div className="generation-orbit"><span>✦</span></div><p className="eyebrow">GEMINI FLASH IS BUILDING</p><h2>{stages[stage]}<span className="loading-dots">…</span></h2>{prompt && <p className="generation-prompt">“{prompt}”</p>}{sourceNames.length > 0 && <div className="generation-sources"><strong>Grounded in {sourceNames.length} source{sourceNames.length === 1 ? "" : "s"}</strong><span>{sourceNames.join(" · ")}</span></div>}<div className="generation-progress">{stages.map((label, index) => <div className={index <= stage ? "active" : ""} key={label}><i></i><span>{label}</span></div>)}</div><div className="board-skeleton" aria-hidden="true">{Array.from({ length: 25 }, (_, index) => <i key={index}></i>)}</div><p className="muted">This usually takes under a minute. Keep this tab open.</p><button className="secondary" onClick={onCancel}>Cancel</button></div></div>;
 }
 
 function ConfirmDialog({ game, onCancel, onConfirm, busy }) {
@@ -247,6 +291,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState("account");
   const [generationPrompt, setGenerationPrompt] = useState("");
+  const [generationSourceNames, setGenerationSourceNames] = useState([]);
   const [generationError, setGenerationError] = useState("");
   const [pendingDelete, setPendingDelete] = useState(null);
   const [deleting, setDeleting] = useState(false);
@@ -369,13 +414,13 @@ export default function App() {
     setSettingsOpen(true);
     return null;
   }
-  async function generateDraft(prompt) {
+  async function generateDraft(prompt, sources = [], sourceMode = "strict") {
     const apiKey = requireGeminiKey(); if (!apiKey) return;
     generationController.current?.abort();
     const controller = new AbortController(); generationController.current = controller;
-    setGenerationPrompt(prompt); setGenerationError(""); setGenerating(true); setNotice("");
+    setGenerationPrompt(prompt); setGenerationSourceNames(sources.map((source) => source.name)); setGenerationError(""); setGenerating(true); setNotice("");
     try {
-      const generated = normalize({ ...await gemini.generateGame(apiKey, prompt, controller.signal), isPublic: false });
+      const generated = normalize({ ...await gemini.generateGame(apiKey, prompt, sources, sourceMode, controller.signal), isPublic: false });
       let saved = false;
       try { const result = await api.saveGame(generated); lastSavedSignature.current = saveSignature(generated); updateSavedGame(generated, result); saved = true; }
       catch (saveError) { setNotice(`Your game was created, but the first autosave failed: ${saveError.message}`); }
@@ -410,7 +455,7 @@ export default function App() {
     {isPlay && playGame && <Play key={`${guest ? "public" : "private"}-${playGame.id}`} game={playGame} backLabel={guest ? "← Public games" : previewingFromEditor ? "← Back to editor" : "← My games"} onBack={() => route.state?.from ? navigate(-1) : navigate(guest ? "/public" : "/games", { replace: true })} />}
     {(isPlay || editorRoute) && !loading && !(playGame || editorGame) && <section className="route-empty"><h2>Game not found</h2><button className="primary" onClick={() => navigate(guest ? "/public" : "/games")}>Back to games</button></section>}
     {settingsOpen && <Settings initialTab={settingsTab} onClose={() => setSettingsOpen(false)} />}
-    {generating && <GenerationOverlay prompt={generationPrompt} onCancel={cancelGeneration} />}
+    {generating && <GenerationOverlay prompt={generationPrompt} sourceNames={generationSourceNames} onCancel={cancelGeneration} />}
     {pendingDelete && <ConfirmDialog game={pendingDelete} busy={deleting} onCancel={() => setPendingDelete(null)} onConfirm={remove} />}
   </main>;
 }
