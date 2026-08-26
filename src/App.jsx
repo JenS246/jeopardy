@@ -5,7 +5,7 @@ import * as gemini from "./gemini.js";
 
 const VALUES = [100, 200, 300, 400, 500];
 const blankGame = () => ({
-  id: crypto.randomUUID(), title: "Untitled game", subtitle: "", isPublic: true,
+  id: crypto.randomUUID(), title: "Untitled game", subtitle: "", isPublic: false,
   createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   categories: Array.from({ length: 5 }, (_, category) => ({
     name: `Category ${category + 1}`,
@@ -17,7 +17,7 @@ function normalize(game) {
   const base = blankGame();
   const source = structuredClone(game || {});
   return {
-    ...base, ...source, id: source.id || base.id, isPublic: source.isPublic ?? true,
+    ...base, ...source, id: source.id || base.id, isPublic: source.isPublic ?? false,
     categories: Array.from({ length: 5 }, (_, categoryIndex) => ({
       name: source.categories?.[categoryIndex]?.name || `Category ${categoryIndex + 1}`,
       clues: VALUES.map((value, clueIndex) => ({
@@ -28,6 +28,16 @@ function normalize(game) {
       })),
     })),
   };
+}
+
+function isCompleteGame(game) {
+  return Boolean(game?.title.trim()) && game.categories.every((category) => category.name.trim() && category.clues.every((clue) => clue.clue.trim() && clue.response.trim()));
+}
+
+function saveSignature(game) {
+  if (!game) return "";
+  const { updatedAt, publicUrl, ...saveable } = game;
+  return JSON.stringify(saveable);
 }
 
 function Login({ onLogin, onRegister, onGuest }) {
@@ -107,7 +117,7 @@ function Library({ games, guest, loading, generating, generationError, onGenerat
   </>;
 }
 
-function Editor({ game, setGame, onBack, onSave, onPreview, onAiEdit, saving }) {
+function Editor({ game, setGame, onBack, onPreview, onAiEdit, autosaveStatus, onRetrySave, onCopyLink }) {
   const [categoryIndex, setCategoryIndex] = useState(0);
   const [instruction, setInstruction] = useState("");
   const [messages, setMessages] = useState([{ id: crypto.randomUUID(), role: "assistant", text: "Tell me what you want to change. I’ll preserve the rest of the game and return a complete revised draft." }]);
@@ -115,12 +125,16 @@ function Editor({ game, setGame, onBack, onSave, onPreview, onAiEdit, saving }) 
   const threadRef = useRef(null);
   const category = game.categories[categoryIndex];
   const completedClues = game.categories.flatMap((item) => item.clues).filter((clue) => clue.clue.trim() && clue.response.trim()).length;
+  const complete = isCompleteGame(game);
   useEffect(() => { threadRef.current?.scrollTo({ top: threadRef.current.scrollHeight, behavior: "smooth" }); }, [messages, assistantBusy]);
+  function commit(next) {
+    setGame(next.isPublic && !isCompleteGame(next) ? { ...next, isPublic: false } : next);
+  }
   function updateCategory(field, value) {
-    const next = structuredClone(game); next.categories[categoryIndex][field] = value; setGame(next);
+    const next = structuredClone(game); next.categories[categoryIndex][field] = value; commit(next);
   }
   function updateClue(index, field, value) {
-    const next = structuredClone(game); next.categories[categoryIndex].clues[index][field] = value; setGame(next);
+    const next = structuredClone(game); next.categories[categoryIndex].clues[index][field] = value; commit(next);
   }
   async function applyAiEdit(event) {
     event.preventDefault();
@@ -138,8 +152,8 @@ function Editor({ game, setGame, onBack, onSave, onPreview, onAiEdit, saving }) 
   }
   return <section className="editor-page">
     <button className="editor-back" onClick={onBack}>← My games</button>
-    <div className="editor-heading"><div className="editor-title-fields"><div className="editor-kicker"><span>GAME EDITOR</span><span className="completion-pill">{completedClues}/25 clues ready</span></div><label>Game title<input className="title-input" value={game.title} onChange={(e) => setGame({ ...game, title: e.target.value })} placeholder="Name your game" /></label><label>Description<textarea className="subtitle-input" rows="2" value={game.subtitle} onChange={(e) => setGame({ ...game, subtitle: e.target.value })} placeholder="Add a short description for players" /></label></div>
-    <div className="editor-actions"><label className="visibility"><input type="checkbox" checked={game.isPublic} onChange={(e) => setGame({ ...game, isPublic: e.target.checked })} /><span><strong>Public game</strong><small>Anyone with the link can play</small></span></label><button className="secondary" onClick={onPreview}>Preview game</button><button className="primary" onClick={onSave} disabled={saving}>{saving ? "Saving…" : game.isPublic ? "Save & publish" : "Save privately"}</button></div></div>
+    <div className="editor-heading"><div className="editor-title-fields"><div className="editor-kicker"><span>GAME EDITOR</span><span className="completion-pill">{completedClues}/25 clues ready</span></div><label>Game title<input className="title-input" value={game.title} onChange={(e) => commit({ ...game, title: e.target.value })} placeholder="Name your game" /></label><label>Description<textarea className="subtitle-input" rows="2" value={game.subtitle} onChange={(e) => commit({ ...game, subtitle: e.target.value })} placeholder="Add a short description for players" /></label></div>
+    <div className="editor-actions"><div className={`autosave-status ${autosaveStatus}`} role="status">{autosaveStatus === "saving" ? <><i></i>Saving…</> : autosaveStatus === "error" ? <button onClick={onRetrySave}>Save failed · Retry</button> : <><span>✓</span> All changes saved</>}</div><label className={`visibility ${!complete && !game.isPublic ? "disabled" : ""}`}><input type="checkbox" checked={game.isPublic} disabled={!complete && !game.isPublic} onChange={(e) => commit({ ...game, isPublic: e.target.checked })} /><span><strong>{game.isPublic ? "Published" : "Private draft"}</strong><small>{game.isPublic ? "Anyone with the link can play" : complete ? "Turn on when you’re ready to share" : "Complete all clues to publish"}</small></span></label>{game.isPublic && <button className="secondary" onClick={onCopyLink} disabled={autosaveStatus !== "saved"}>Copy play link</button>}<button className="secondary" onClick={onPreview}>Preview game</button></div></div>
     <div className="editor-workspace"><aside className="category-nav"><p>Categories</p>{game.categories.map((c, i) => <button className={i === categoryIndex ? "active" : ""} key={i} onClick={() => setCategoryIndex(i)}><span>{i + 1}</span><strong>{c.name || `Category ${i + 1}`}</strong></button>)}</aside>
     <section className="category-panel"><div className="category-heading"><span>CATEGORY {categoryIndex + 1}</span><input value={category.name} onChange={(e) => updateCategory("name", e.target.value)} /><small>Difficulty increases from $100 to $500.</small></div>
     <div className="clue-list">{category.clues.map((clue, i) => <article className="clue-editor" key={i}><div className="value-badge">${VALUES[i]}</div><div><label>Clue<textarea rows="2" value={clue.clue} onChange={(e) => updateClue(i, "clue", e.target.value)} /></label><label>Correct response<input value={clue.response} onChange={(e) => updateClue(i, "response", e.target.value)} /></label><details><summary>Instructor note</summary><textarea rows="2" value={clue.notes || ""} onChange={(e) => updateClue(i, "notes", e.target.value)} /></details></div></article>)}</div></section>
@@ -228,7 +242,8 @@ export default function App() {
   const isPublicArea = route.pathname === "/public" || Boolean(publicPlay);
   const [user, setUser] = useState(undefined);
   const [games, setGames] = useState([]); const [game, setGame] = useState(null);
-  const [loading, setLoading] = useState(true); const [saving, setSaving] = useState(false); const [generating, setGenerating] = useState(false); const [notice, setNotice] = useState("");
+  const [loading, setLoading] = useState(true); const [generating, setGenerating] = useState(false); const [notice, setNotice] = useState("");
+  const [autosaveStatus, setAutosaveStatus] = useState("saved");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState("account");
   const [generationPrompt, setGenerationPrompt] = useState("");
@@ -236,6 +251,14 @@ export default function App() {
   const [pendingDelete, setPendingDelete] = useState(null);
   const [deleting, setDeleting] = useState(false);
   const generationController = useRef(null);
+  const autosaveTimer = useRef(null);
+  const gameRef = useRef(game);
+  const lastSavedSignature = useRef("");
+  const saveQueue = useRef(Promise.resolve());
+  const inFlightSignature = useRef("");
+  const inFlightPromise = useRef(null);
+
+  useEffect(() => { gameRef.current = game; }, [game]);
 
   useEffect(() => {
     api.me().then((me) => {
@@ -258,7 +281,11 @@ export default function App() {
       return;
     }
     const saved = games.find((candidate) => candidate.id === editorRoute.params.id);
-    if (saved && game?.id !== saved.id) setGame(normalize(saved));
+    if (saved && game?.id !== saved.id) {
+      const draft = normalize(saved);
+      lastSavedSignature.current = saveSignature(draft);
+      setAutosaveStatus("saved"); setGame(draft);
+    }
   }, [editorRoute?.params.id, games]);
 
   useEffect(() => { window.scrollTo({ top: 0, behavior: "auto" }); }, [route.pathname]);
@@ -271,6 +298,16 @@ export default function App() {
     }
   }, [route.pathname, user]);
 
+  useEffect(() => {
+    if (!editorRoute || !game || game.id !== (editorRoute.params.id === "new" ? game.id : editorRoute.params.id)) return;
+    const signature = saveSignature(game);
+    if (signature === lastSavedSignature.current) { setAutosaveStatus("saved"); return; }
+    clearTimeout(autosaveTimer.current);
+    setAutosaveStatus("saving");
+    autosaveTimer.current = setTimeout(() => { persistDraft(game).catch(() => {}); }, 700);
+    return () => clearTimeout(autosaveTimer.current);
+  }, [game, editorRoute?.params.id]);
+
   async function loadGames(publicMode, gameId) {
     setLoading(true);
     try { const data = publicMode ? await api.listPublic(gameId) : await api.listMine(); setGames(data.games || []); }
@@ -280,7 +317,50 @@ export default function App() {
   async function doLogin(username, password) { const me = await api.login(username, password); setUser(me); navigate("/games", { replace: true }); }
   async function doRegister(username, password) { const me = await api.register(username, password); setUser(me); navigate("/games", { replace: true }); }
   async function doLogout() { await api.logout(); setUser(null); setGames([]); setGame(null); navigate("/", { replace: true }); }
-  function startEdit(next, isNew = false) { const draft = normalize(next); setGame(draft); navigate(`/games/${isNew ? "new" : next.id}/edit`, { state: { from: route.pathname } }); scrollTo(0, 0); }
+  function startEdit(next, isNew = false, alreadySaved = false) {
+    const draft = normalize(next);
+    lastSavedSignature.current = alreadySaved || !isNew ? saveSignature(draft) : "";
+    setAutosaveStatus(alreadySaved || !isNew ? "saved" : "saving");
+    setGame(draft); navigate(`/games/${isNew && !alreadySaved ? "new" : draft.id}/edit`, { state: { from: route.pathname } }); scrollTo(0, 0);
+  }
+  function updateSavedGame(draft, result) {
+    const saved = normalize({ ...draft, updatedAt: result.updatedAt, publicUrl: result.publicUrl });
+    setGames((current) => [saved, ...current.filter((candidate) => candidate.id !== saved.id)]);
+  }
+  async function persistDraft(draft) {
+    const signature = saveSignature(draft);
+    if (signature === lastSavedSignature.current) { setAutosaveStatus("saved"); return null; }
+    if (signature === inFlightSignature.current && inFlightPromise.current) return inFlightPromise.current;
+    setAutosaveStatus("saving"); inFlightSignature.current = signature;
+    const request = saveQueue.current.catch(() => {}).then(() => api.saveGame(draft));
+    saveQueue.current = request; inFlightPromise.current = request;
+    try {
+      const result = await request;
+      lastSavedSignature.current = signature; updateSavedGame(draft, result);
+      if (editorRoute?.params.id === "new" && gameRef.current?.id === draft.id) navigate(`/games/${draft.id}/edit`, { replace: true, state: route.state });
+      if (saveSignature(gameRef.current) === signature) setAutosaveStatus("saved");
+      return result;
+    } catch (error) {
+      if (saveSignature(gameRef.current) === signature) setAutosaveStatus("error");
+      throw error;
+    } finally {
+      if (inFlightSignature.current === signature) { inFlightSignature.current = ""; inFlightPromise.current = null; }
+    }
+  }
+  async function flushAutosave() {
+    clearTimeout(autosaveTimer.current);
+    const draft = gameRef.current;
+    if (!draft || saveSignature(draft) === lastSavedSignature.current) return;
+    await persistDraft(draft);
+  }
+  async function leaveEditor(destination) {
+    try {
+      await flushAutosave();
+      if (destination === "preview") navigate(`/games/${gameRef.current.id}/play`, { state: { from: route.pathname } });
+      else if (route.state?.from) navigate(-1);
+      else navigate("/games", { replace: true });
+    } catch (error) { setNotice(`Your latest changes could not be saved: ${error.message}`); }
+  }
   function requireGeminiKey() {
     const apiKey = localStorage.getItem("jeopardy-gemini-key")?.trim();
     if (apiKey) return apiKey;
@@ -294,7 +374,13 @@ export default function App() {
     generationController.current?.abort();
     const controller = new AbortController(); generationController.current = controller;
     setGenerationPrompt(prompt); setGenerationError(""); setGenerating(true); setNotice("");
-    try { const generated = await gemini.generateGame(apiKey, prompt, controller.signal); startEdit(normalize(generated), true); }
+    try {
+      const generated = normalize({ ...await gemini.generateGame(apiKey, prompt, controller.signal), isPublic: false });
+      let saved = false;
+      try { const result = await api.saveGame(generated); lastSavedSignature.current = saveSignature(generated); updateSavedGame(generated, result); saved = true; }
+      catch (saveError) { setNotice(`Your game was created, but the first autosave failed: ${saveError.message}`); }
+      startEdit(generated, true, saved);
+    }
     catch (error) { if (error.name !== "AbortError") setGenerationError(error.message || "Gemini could not build this game."); }
     finally { if (generationController.current === controller) { generationController.current = null; setGenerating(false); } }
   }
@@ -304,7 +390,6 @@ export default function App() {
     const revised = await gemini.reviseGame(apiKey, instruction, game, categoryIndex);
     setGame(normalize({ ...revised, id: game.id, createdAt: game.createdAt, updatedAt: game.updatedAt, isPublic: game.isPublic }));
   }
-  async function save() { if (!game.title.trim() || game.categories.some((c) => !c.name.trim() || c.clues.some((q) => !q.clue.trim() || !q.response.trim()))) { setNotice("Complete the title, categories, clues, and responses before saving."); return; } setSaving(true); try { const result = await api.saveGame(game); setNotice(result.publicUrl ? "Published. Share link copied to your clipboard." : "Saved privately."); if (result.publicUrl) await navigator.clipboard.writeText(result.publicUrl).catch(() => {}); await loadGames(false); navigate("/games", { replace: true }); } catch (e) { setNotice(e.message); } finally { setSaving(false); } }
   async function remove() { if (!pendingDelete) return; setDeleting(true); try { await api.deleteGame(pendingDelete.id); setPendingDelete(null); await loadGames(false); setNotice("Game deleted."); } catch (e) { setNotice(e.message); } finally { setDeleting(false); } }
   function copy(target) { navigator.clipboard.writeText(target.publicUrl).then(() => setNotice("Share link copied.")).catch(() => setNotice(target.publicUrl)); }
 
@@ -321,7 +406,7 @@ export default function App() {
     <Header user={user} guest={guest} onHome={() => { setGame(null); navigate(guest ? "/public" : "/games"); }} onNew={() => startEdit(blankGame(), true)} onSettings={() => { setSettingsTab("account"); setSettingsOpen(true); }} onLogout={doLogout} />
     {notice && <div className="notice" role="status"><span>{notice}</span><button aria-label="Dismiss message" onClick={() => setNotice("")}>×</button></div>}
     {!isPlay && !editorRoute && <Library games={games} guest={guest} loading={loading} generating={generating} generationError={generationError} onGenerate={generateDraft} onEdit={startEdit} onPlay={(target) => { setGame(target); navigate(`${guest ? "/public" : "/games"}/${target.id}/play`, { state: { from: guest ? "/public" : "/games" } }); }} onDelete={setPendingDelete} onNew={() => startEdit(blankGame(), true)} onCopy={copy} />}
-    {editorRoute && editorGame && <Editor game={editorGame} setGame={setGame} onBack={() => route.state?.from ? navigate(-1) : navigate("/games", { replace: true })} onSave={save} onPreview={() => navigate(`/games/${editorGame.id}/play`, { state: { from: route.pathname } })} onAiEdit={reviseDraft} saving={saving} />}
+    {editorRoute && editorGame && <Editor game={editorGame} setGame={setGame} onBack={() => leaveEditor("back")} onPreview={() => leaveEditor("preview")} onAiEdit={reviseDraft} autosaveStatus={autosaveStatus} onRetrySave={() => flushAutosave().catch((error) => setNotice(`Save failed: ${error.message}`))} onCopyLink={() => copy({ publicUrl: `https://jens246.github.io/jeopardy/#/public/${editorGame.id}/play` })} />}
     {isPlay && playGame && <Play key={`${guest ? "public" : "private"}-${playGame.id}`} game={playGame} backLabel={guest ? "← Public games" : previewingFromEditor ? "← Back to editor" : "← My games"} onBack={() => route.state?.from ? navigate(-1) : navigate(guest ? "/public" : "/games", { replace: true })} />}
     {(isPlay || editorRoute) && !loading && !(playGame || editorGame) && <section className="route-empty"><h2>Game not found</h2><button className="primary" onClick={() => navigate(guest ? "/public" : "/games")}>Back to games</button></section>}
     {settingsOpen && <Settings initialTab={settingsTab} onClose={() => setSettingsOpen(false)} />}

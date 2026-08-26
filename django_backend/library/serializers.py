@@ -4,14 +4,14 @@ from .models import Game
 
 
 class ClueSerializer(serializers.Serializer):
-    clue = serializers.CharField(max_length=2000, trim_whitespace=True)
-    response = serializers.CharField(max_length=1000, trim_whitespace=True)
+    clue = serializers.CharField(max_length=2000, trim_whitespace=True, allow_blank=True)
+    response = serializers.CharField(max_length=1000, trim_whitespace=True, allow_blank=True)
     notes = serializers.CharField(max_length=2000, required=False, allow_blank=True, default="")
     used = serializers.BooleanField(required=False, default=False)
 
 
 class CategorySerializer(serializers.Serializer):
-    name = serializers.CharField(max_length=200, trim_whitespace=True)
+    name = serializers.CharField(max_length=200, trim_whitespace=True, allow_blank=True)
     clues = ClueSerializer(many=True)
 
     def validate_clues(self, value):
@@ -22,7 +22,7 @@ class CategorySerializer(serializers.Serializer):
 
 class GamePayloadSerializer(serializers.Serializer):
     id = serializers.UUIDField()
-    title = serializers.CharField(max_length=200, trim_whitespace=True)
+    title = serializers.CharField(max_length=200, trim_whitespace=True, allow_blank=True)
     subtitle = serializers.CharField(max_length=300, required=False, allow_blank=True, default="")
     createdAt = serializers.DateTimeField(required=False)
     updatedAt = serializers.DateTimeField(required=False)
@@ -33,6 +33,16 @@ class GamePayloadSerializer(serializers.Serializer):
         if len(value) != 5:
             raise serializers.ValidationError("A game needs exactly five categories.")
         return value
+
+    def validate(self, data):
+        if data.get("isPublic"):
+            complete = bool(data.get("title", "").strip()) and all(
+                category["name"].strip() and all(clue["clue"].strip() and clue["response"].strip() for clue in category["clues"])
+                for category in data.get("categories", [])
+            )
+            if not complete:
+                raise serializers.ValidationError("Complete the title, categories, clues, and responses before publishing.")
+        return data
 
 
 def public_url(game):

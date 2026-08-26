@@ -61,6 +61,21 @@ class GamePermissionTests(APITestCase):
         self.client.force_authenticate(None)
         self.assertEqual(404, self.client.get(reverse("public-game", args=[payload["id"]])).status_code)
 
+    def test_incomplete_private_drafts_autosave_but_cannot_be_published(self):
+        payload = game_payload(title="")
+        payload["categories"][0]["clues"][0]["clue"] = ""
+        payload["categories"][0]["clues"][0]["response"] = ""
+        payload["isPublic"] = False
+        self.client.force_authenticate(self.owner)
+        saved = self.client.post(reverse("games"), {"action": "save", "game": payload}, format="json")
+        self.assertEqual(200, saved.status_code)
+        self.assertFalse(saved.data["isPublic"])
+
+        payload["isPublic"] = True
+        rejected = self.client.post(reverse("games"), {"action": "save", "game": payload}, format="json")
+        self.assertEqual(400, rejected.status_code)
+        self.assertIn("Complete the title", str(rejected.data))
+
     def test_account_registration_uses_argon2_and_can_log_in(self):
         self.client.force_authenticate(None)
         response = self.client.post("/api/auth/users/", {
