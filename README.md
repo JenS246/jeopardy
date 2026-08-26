@@ -12,7 +12,7 @@ A React classroom-game builder with a local Django/SQLite backend. Accounts own 
 - django-axes locks a username/IP pair for an hour after five failed logins.
 - Caddy must terminate HTTPS at `https://jeopardy.150-136-117-187.sslip.io` and proxy to port 8787.
 - React Router uses hash URLs so browser Back/Forward and direct links work on static GitHub Pages without rewrite rules.
-- The optional AI builder calls Gemini directly from the browser. Its API key stays in that browser's local storage and never passes through this server.
+- The optional AI builder calls Gemini directly from the browser. New 25-clue boards use Gemini 3.5 Flash; focused editor revisions use the faster Gemini 3.5 Flash-Lite. The API key stays in that browser's local storage and never passes through this server.
 
 The public frontend URL is not a secret. Private operations still require a valid bearer token, and ownership is checked again by the backend.
 

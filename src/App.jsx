@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { matchPath, useLocation, useNavigate } from "react-router-dom";
 import * as api from "./api.js";
 import * as gemini from "./gemini.js";
@@ -81,7 +81,7 @@ function Header({ user, guest, onHome, onNew, onSettings, onLogout }) {
   </header>;
 }
 
-function Library({ games, guest, loading, generating, onGenerate, onEdit, onPlay, onDelete, onNew, onCopy }) {
+function Library({ games, guest, loading, generating, generationError, onGenerate, onEdit, onPlay, onDelete, onNew, onCopy }) {
   const [query, setQuery] = useState("");
   const [prompt, setPrompt] = useState("");
   const filtered = useMemo(() => games.filter((g) => JSON.stringify(g).toLowerCase().includes(query.toLowerCase())), [games, query]);
@@ -90,7 +90,7 @@ function Library({ games, guest, loading, generating, onGenerate, onEdit, onPlay
       <div><p className="eyebrow">{guest ? "PUBLIC GAME LIBRARY" : "YOUR CLASSROOM GAME STUDIO"}</p>
       <h1>{guest ? "Pick a board and start playing." : "Turn any lesson into a game board."}</h1>
       <p>{guest ? "Public games are read-only. Sign in to build and publish your own." : "Describe the lesson and Gemini will draft all 25 clues. Review every square before publishing."}</p>
-      {!guest && <div className="prompt-card"><label htmlFor="game-prompt">What should this game cover?</label><textarea id="game-prompt" rows="3" value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="For example: civil procedure for first-year paralegal students" /><div className="prompt-actions"><span>5 categories • 25 clues</span><button className="primary" disabled={generating || !prompt.trim()} onClick={() => onGenerate(prompt)}>{generating ? "Building…" : "Build with AI"}</button></div><button className="text-button" onClick={onNew}>Or start with a blank game →</button></div>}</div>
+      {!guest && <div className="prompt-card"><label htmlFor="game-prompt">What should this game cover?</label><textarea id="game-prompt" rows="3" value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="For example: civil procedure for first-year paralegal students" /><div className="prompt-actions"><span>Gemini Flash • 5 categories • 25 clues</span><button className="primary" disabled={generating || !prompt.trim()} onClick={() => onGenerate(prompt)}>{generating ? "Building your board…" : "Build with AI"}</button></div>{generationError && <div className="builder-error" role="alert"><span>{generationError}</span><button onClick={() => onGenerate(prompt)} disabled={!prompt.trim()}>Try again</button></div>}<button className="text-button" onClick={onNew}>Or start with a blank game →</button></div>}</div>
       <div className="mini-board" aria-hidden="true">{["ANIMALS", "WORLD", "SCIENCE", "BOOKS", "FOOD", ...VALUES.flatMap((v) => Array(5).fill(`$${v}`))].map((v, i) => <span key={i}>{v}</span>)}</div>
     </section>
     <section className="library-section">
@@ -110,9 +110,12 @@ function Library({ games, guest, loading, generating, onGenerate, onEdit, onPlay
 function Editor({ game, setGame, onBack, onSave, onPreview, onAiEdit, saving }) {
   const [categoryIndex, setCategoryIndex] = useState(0);
   const [instruction, setInstruction] = useState("");
-  const [assistantMessage, setAssistantMessage] = useState("Ask for a targeted change, such as “Make the $400 and $500 clues harder.”");
+  const [messages, setMessages] = useState([{ id: crypto.randomUUID(), role: "assistant", text: "Tell me what you want to change. I’ll preserve the rest of the game and return a complete revised draft." }]);
   const [assistantBusy, setAssistantBusy] = useState(false);
+  const threadRef = useRef(null);
   const category = game.categories[categoryIndex];
+  const completedClues = game.categories.flatMap((item) => item.clues).filter((clue) => clue.clue.trim() && clue.response.trim()).length;
+  useEffect(() => { threadRef.current?.scrollTo({ top: threadRef.current.scrollHeight, behavior: "smooth" }); }, [messages, assistantBusy]);
   function updateCategory(field, value) {
     const next = structuredClone(game); next.categories[categoryIndex][field] = value; setGame(next);
   }
@@ -121,24 +124,30 @@ function Editor({ game, setGame, onBack, onSave, onPreview, onAiEdit, saving }) 
   }
   async function applyAiEdit(event) {
     event.preventDefault();
-    if (!instruction.trim()) return;
-    setAssistantBusy(true); setAssistantMessage("Updating the complete draft…");
-    try { await onAiEdit(instruction, categoryIndex); setInstruction(""); setAssistantMessage("Done. Review the revised clues before saving."); }
-    catch (error) { setAssistantMessage(error.message); }
+    const request = instruction.trim();
+    if (!request || assistantBusy) return;
+    setMessages((current) => [...current, { id: crypto.randomUUID(), role: "user", text: request }]);
+    setInstruction(""); setAssistantBusy(true);
+    try {
+      await onAiEdit(request, categoryIndex);
+      setMessages((current) => [...current, { id: crypto.randomUUID(), role: "assistant", text: `Done — I updated the draft with “${request}”. Review the changes before saving.` }]);
+    } catch (error) {
+      setMessages((current) => [...current, { id: crypto.randomUUID(), role: "error", text: error.message || "I couldn’t apply that edit. Please try again." }]);
+    }
     finally { setAssistantBusy(false); }
   }
   return <section className="editor-page">
     <button className="editor-back" onClick={onBack}>← My games</button>
-    <div className="editor-heading"><div><p className="eyebrow">GAME EDITOR</p><input className="title-input" value={game.title} onChange={(e) => setGame({ ...game, title: e.target.value })} /><input className="subtitle-input" value={game.subtitle} onChange={(e) => setGame({ ...game, subtitle: e.target.value })} placeholder="Optional subtitle" /></div>
-    <div className="editor-actions"><label className="visibility"><input type="checkbox" checked={game.isPublic} onChange={(e) => setGame({ ...game, isPublic: e.target.checked })} /><span><strong>Public game</strong><small>Anyone with the link can play</small></span></label><button className="secondary" onClick={onPreview}>Preview</button><button className="primary" onClick={onSave} disabled={saving}>{saving ? "Saving…" : game.isPublic ? "Save & publish" : "Save privately"}</button></div></div>
+    <div className="editor-heading"><div className="editor-title-fields"><div className="editor-kicker"><span>GAME EDITOR</span><span className="completion-pill">{completedClues}/25 clues ready</span></div><label>Game title<input className="title-input" value={game.title} onChange={(e) => setGame({ ...game, title: e.target.value })} placeholder="Name your game" /></label><label>Description<textarea className="subtitle-input" rows="2" value={game.subtitle} onChange={(e) => setGame({ ...game, subtitle: e.target.value })} placeholder="Add a short description for players" /></label></div>
+    <div className="editor-actions"><label className="visibility"><input type="checkbox" checked={game.isPublic} onChange={(e) => setGame({ ...game, isPublic: e.target.checked })} /><span><strong>Public game</strong><small>Anyone with the link can play</small></span></label><button className="secondary" onClick={onPreview}>Preview game</button><button className="primary" onClick={onSave} disabled={saving}>{saving ? "Saving…" : game.isPublic ? "Save & publish" : "Save privately"}</button></div></div>
     <div className="editor-workspace"><aside className="category-nav"><p>Categories</p>{game.categories.map((c, i) => <button className={i === categoryIndex ? "active" : ""} key={i} onClick={() => setCategoryIndex(i)}><span>{i + 1}</span><strong>{c.name || `Category ${i + 1}`}</strong></button>)}</aside>
     <section className="category-panel"><div className="category-heading"><span>CATEGORY {categoryIndex + 1}</span><input value={category.name} onChange={(e) => updateCategory("name", e.target.value)} /><small>Difficulty increases from $100 to $500.</small></div>
     <div className="clue-list">{category.clues.map((clue, i) => <article className="clue-editor" key={i}><div className="value-badge">${VALUES[i]}</div><div><label>Clue<textarea rows="2" value={clue.clue} onChange={(e) => updateClue(i, "clue", e.target.value)} /></label><label>Correct response<input value={clue.response} onChange={(e) => updateClue(i, "response", e.target.value)} /></label><details><summary>Instructor note</summary><textarea rows="2" value={clue.notes || ""} onChange={(e) => updateClue(i, "notes", e.target.value)} /></details></div></article>)}</div></section>
-    <aside className="editor-help ai-assistant"><div className="assistant-mark">✦</div><h3>Game assistant</h3><strong>Focused: {category.name}</strong><p>{assistantMessage}</p><form onSubmit={applyAiEdit}><textarea rows="4" value={instruction} onChange={(e) => setInstruction(e.target.value)} placeholder="Replace this category with famous court cases" /><button className="primary wide" disabled={assistantBusy || !instruction.trim()}>{assistantBusy ? "Working…" : "Apply AI edit"}</button></form><small>Gemini receives the current draft and your instruction. Review all changes.</small></aside></div>
+    <aside className="editor-help ai-assistant"><div className="assistant-header"><div className="assistant-mark">✦</div><div><h3>Game assistant</h3><span>Gemini Flash-Lite</span></div></div><div className="focus-chip">Focused on: {category.name}</div><div className="chat-thread" ref={threadRef} aria-live="polite">{messages.map((message) => <div className={`chat-message ${message.role}`} key={message.id}>{message.text}</div>)}{assistantBusy && <div className="chat-message assistant typing" aria-label="Gemini is working"><i></i><i></i><i></i></div>}</div><div className="suggestion-row"><button onClick={() => setInstruction("Make the $400 and $500 clues harder")}>Make harder</button><button onClick={() => setInstruction("Check this category for accuracy and ambiguity")}>Check accuracy</button></div><form className="chat-composer" onSubmit={applyAiEdit}><textarea rows="2" value={instruction} onChange={(e) => setInstruction(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.currentTarget.form.requestSubmit(); } }} placeholder="Ask for a change…" aria-label="Message the game assistant" /><button aria-label="Send message" disabled={assistantBusy || !instruction.trim()}>↑</button></form><small>Enter to send • Shift+Enter for a new line. Always review AI changes.</small></aside></div>
   </section>;
 }
 
-function Play({ game: initial, onBack, guest }) {
+function Play({ game: initial, onBack, backLabel }) {
   const [game, setGame] = useState(() => normalize(initial));
   const [teams, setTeams] = useState([{ id: crypto.randomUUID(), name: "Team 1", score: 0 }, { id: crypto.randomUUID(), name: "Team 2", score: 0 }]);
   const [selected, setSelected] = useState(null); const [revealed, setRevealed] = useState(false);
@@ -147,14 +156,15 @@ function Play({ game: initial, onBack, guest }) {
     if (teamId) setTeams(teams.map((t) => t.id === teamId ? { ...t, score: t.score + value } : t));
     const next = structuredClone(game); next.categories[selected.c].clues[selected.q].used = true; setGame(next); setSelected(null); setRevealed(false);
   }
-  return <section className="play-page"><div className="play-heading"><button className="back" onClick={onBack}>← {guest ? "Public games" : "Library"}</button><div><h1>{game.title}</h1><p>{game.subtitle}</p></div><button onClick={() => setGame(normalize(initial))}>Reset board</button></div>
-    <div className="scorebar">{teams.map((team) => <div className="team" key={team.id}><input value={team.name} onChange={(e) => setTeams(teams.map((t) => t.id === team.id ? { ...t, name: e.target.value } : t))} /><div><button onClick={() => setTeams(teams.map((t) => t.id === team.id ? { ...t, score: t.score - 100 } : t))}>−</button><strong>{team.score < 0 ? "−" : ""}${Math.abs(team.score)}</strong><button onClick={() => setTeams(teams.map((t) => t.id === team.id ? { ...t, score: t.score + 100 } : t))}>+</button></div></div>)}{teams.length < 4 && <button className="add-team" onClick={() => setTeams([...teams, { id: crypto.randomUUID(), name: `Team ${teams.length + 1}`, score: 0 }])}>+ Add team</button>}</div>
+  const remaining = game.categories.flatMap((category) => category.clues).filter((clue) => !clue.used).length;
+  return <section className="play-page"><header className="game-masthead"><button className="game-nav-button" onClick={onBack}>{backLabel}</button><div className="game-title-lockup"><span className="game-show-label">CLASSROOM JEOPARDY</span><h1>{game.title}</h1>{game.subtitle && <p>{game.subtitle}</p>}</div><div className="game-status"><span>{remaining} clues left</span><button onClick={() => setGame(normalize(initial))}>Reset board</button></div></header>
+    <div className="scorebar">{teams.map((team) => <div className="team" key={team.id}><input aria-label={`${team.name} name`} value={team.name} onChange={(e) => setTeams(teams.map((t) => t.id === team.id ? { ...t, name: e.target.value } : t))} /><div><button aria-label={`Subtract $100 from ${team.name}`} onClick={() => setTeams(teams.map((t) => t.id === team.id ? { ...t, score: t.score - 100 } : t))}>−</button><strong>{team.score < 0 ? "−" : ""}${Math.abs(team.score)}</strong><button aria-label={`Add $100 to ${team.name}`} onClick={() => setTeams(teams.map((t) => t.id === team.id ? { ...t, score: t.score + 100 } : t))}>+</button></div></div>)}{teams.length < 4 && <button className="add-team" onClick={() => setTeams([...teams, { id: crypto.randomUUID(), name: `Team ${teams.length + 1}`, score: 0 }])}>+ Add team</button>}</div>
     <div className="game-board">{game.categories.map((c, i) => <div className="board-category" key={`h${i}`}>{c.name}</div>)}{VALUES.flatMap((value, q) => game.categories.map((c, i) => <button className={`board-clue ${c.clues[q].used ? "used" : ""}`} key={`${i}-${q}`} disabled={c.clues[q].used} onClick={() => setSelected({ c: i, q })}>{c.clues[q].used ? "" : `$${value}`}</button>))}</div>
     {selected && <div className="modal" onMouseDown={(e) => e.target === e.currentTarget && setSelected(null)}><div className="clue-modal"><button className="close" onClick={() => setSelected(null)}>×</button><p className="modal-category">{game.categories[selected.c].name} · ${VALUES[selected.q]}</p><h2>{game.categories[selected.c].clues[selected.q].clue}</h2>{!revealed ? <button className="primary reveal" onClick={() => setRevealed(true)}>Reveal response</button> : <><div className="response"><span>CORRECT RESPONSE</span><strong>{game.categories[selected.c].clues[selected.q].response}</strong>{game.categories[selected.c].clues[selected.q].notes && <p>{game.categories[selected.c].clues[selected.q].notes}</p>}</div><div className="award"><span>Award to:</span>{teams.map((t) => <button key={t.id} onClick={() => finish(t.id)}>{t.name}</button>)}<button onClick={() => finish(null)}>No award</button></div></>}</div></div>}
   </section>;
 }
 
-function Settings({ onClose }) {
+function Settings({ onClose, initialTab = "account" }) {
   const [apiKey, setApiKey] = useState(() => localStorage.getItem("jeopardy-gemini-key") || "");
   const [keyMessage, setKeyMessage] = useState("");
   const [currentPassword, setCurrentPassword] = useState("");
@@ -163,6 +173,14 @@ function Settings({ onClose }) {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [tab, setTab] = useState(initialTab);
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const closeOnEscape = (event) => { if (event.key === "Escape") onClose(); };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => { document.body.style.overflow = previousOverflow; window.removeEventListener("keydown", closeOnEscape); };
+  }, [onClose]);
   async function updatePassword(event) {
     event.preventDefault();
     setError("");
@@ -176,17 +194,28 @@ function Settings({ onClose }) {
     } catch (requestError) { setError(requestError.message); }
     finally { setBusy(false); }
   }
-  return <div className="modal"><div className="settings"><button className="close" onClick={onClose}>×</button>
-    <p className="eyebrow">ACCOUNT SETTINGS</p><h2>Security & AI</h2>
-    <form onSubmit={updatePassword}><h3>Change password</h3><label>Current password<input type="password" autoComplete="current-password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} /></label>
+  return <div className="modal settings-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><div className="settings" role="dialog" aria-modal="true" aria-labelledby="settings-title"><button className="close" aria-label="Close settings" onClick={onClose}>×</button>
+    <p className="eyebrow">SETTINGS</p><h2 id="settings-title">Your studio</h2><div className="settings-tabs" role="tablist"><button className={tab === "account" ? "active" : ""} onClick={() => setTab("account")}>Account & security</button><button className={tab === "ai" ? "active" : ""} onClick={() => setTab("ai")}>AI builder</button></div>
+    {tab === "account" && <form onSubmit={updatePassword}><h3>Change password</h3><p className="muted settings-intro">Update the password for this account. You’ll stay signed in on this browser.</p><label>Current password<input autoFocus type="password" autoComplete="current-password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} /></label>
     <label>New password<input type="password" autoComplete="new-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} /></label>
     <p className="muted password-help">Use at least 12 characters. Avoid common passwords and passwords similar to your username.</p>
     <label>Confirm new password<input type="password" autoComplete="new-password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} /></label>
     <button className="primary wide" disabled={busy || !currentPassword || !newPassword || !confirmPassword}>{busy ? "Updating…" : "Update password"}</button>
     {error && <p className="form-error" role="alert">{error}</p>}
-    {message && <p className="settings-message" role="status">{message}</p>}</form>
-    <hr /><h3>AI game builder</h3><label>Gemini API key<input type="password" value={apiKey} onChange={(e) => { setApiKey(e.target.value); setKeyMessage(""); }} placeholder="Paste your Gemini API key" /></label><p className="muted password-help">Saved only in this browser. It is sent directly to Google when you build or revise a game; it never passes through this server.</p><button className="secondary wide" onClick={() => { localStorage.setItem("jeopardy-gemini-key", apiKey.trim()); setKeyMessage("Gemini API key saved in this browser."); }}>Save API key</button>{keyMessage && <p className="settings-message" role="status">{keyMessage}</p>}
+    {message && <p className="settings-message" role="status">{message}</p>}</form>}
+    {tab === "ai" && <section className="settings-panel"><h3>AI game builder</h3><p className="muted settings-intro">Initial boards use Gemini Flash. Quick edits in the editor use Flash-Lite.</p><label>Gemini API key<input autoFocus type="password" value={apiKey} onChange={(e) => { setApiKey(e.target.value); setKeyMessage(""); }} placeholder="Paste your Gemini API key" /></label><p className="muted password-help">Saved only in this browser and sent directly to Google. It never passes through the game server.</p><button className="primary wide" onClick={() => { localStorage.setItem("jeopardy-gemini-key", apiKey.trim()); setKeyMessage("Gemini API key saved in this browser."); }}>Save API key</button>{keyMessage && <p className="settings-message" role="status">{keyMessage}</p>}</section>}
   </div></div>;
+}
+
+function GenerationOverlay({ prompt, onCancel }) {
+  const stages = ["Reading your topic", "Designing five categories", "Writing 25 clues", "Checking the board"];
+  const [stage, setStage] = useState(0);
+  useEffect(() => { const timer = setInterval(() => setStage((current) => Math.min(current + 1, stages.length - 1)), 2200); return () => clearInterval(timer); }, []);
+  return <div className="modal generation-backdrop"><div className="generation-card" role="status" aria-live="polite"><div className="generation-orbit"><span>✦</span></div><p className="eyebrow">GEMINI FLASH IS BUILDING</p><h2>{stages[stage]}<span className="loading-dots">…</span></h2><p className="generation-prompt">“{prompt}”</p><div className="generation-progress">{stages.map((label, index) => <div className={index <= stage ? "active" : ""} key={label}><i></i><span>{label}</span></div>)}</div><div className="board-skeleton" aria-hidden="true">{Array.from({ length: 25 }, (_, index) => <i key={index}></i>)}</div><p className="muted">This usually takes under a minute. Keep this tab open.</p><button className="secondary" onClick={onCancel}>Cancel</button></div></div>;
+}
+
+function ConfirmDialog({ game, onCancel, onConfirm, busy }) {
+  return <div className="modal settings-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onCancel()}><div className="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="delete-title"><div className="danger-icon">!</div><h2 id="delete-title">Delete “{game.title}”?</h2><p>This permanently removes the game and its public play link.</p><div><button className="secondary" onClick={onCancel}>Keep game</button><button className="danger solid" onClick={onConfirm} disabled={busy}>{busy ? "Deleting…" : "Delete game"}</button></div></div></div>;
 }
 
 export default function App() {
@@ -197,10 +226,16 @@ export default function App() {
   const privatePlay = matchPath("/games/:id/play", route.pathname);
   const editorRoute = matchPath("/games/:id/edit", route.pathname);
   const isPublicArea = route.pathname === "/public" || Boolean(publicPlay);
-  const isSettings = route.pathname === "/settings";
   const [user, setUser] = useState(undefined);
   const [games, setGames] = useState([]); const [game, setGame] = useState(null);
   const [loading, setLoading] = useState(true); const [saving, setSaving] = useState(false); const [generating, setGenerating] = useState(false); const [notice, setNotice] = useState("");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState("account");
+  const [generationPrompt, setGenerationPrompt] = useState("");
+  const [generationError, setGenerationError] = useState("");
+  const [pendingDelete, setPendingDelete] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const generationController = useRef(null);
 
   useEffect(() => {
     api.me().then((me) => {
@@ -228,6 +263,14 @@ export default function App() {
 
   useEffect(() => { window.scrollTo({ top: 0, behavior: "auto" }); }, [route.pathname]);
 
+  useEffect(() => {
+    if (route.pathname === "/settings") {
+      setSettingsTab("account");
+      setSettingsOpen(true);
+      navigate(user ? "/games" : "/", { replace: true });
+    }
+  }, [route.pathname, user]);
+
   async function loadGames(publicMode, gameId) {
     setLoading(true);
     try { const data = publicMode ? await api.listPublic(gameId) : await api.listMine(); setGames(data.games || []); }
@@ -238,27 +281,31 @@ export default function App() {
   async function doRegister(username, password) { const me = await api.register(username, password); setUser(me); navigate("/games", { replace: true }); }
   async function doLogout() { await api.logout(); setUser(null); setGames([]); setGame(null); navigate("/", { replace: true }); }
   function startEdit(next, isNew = false) { const draft = normalize(next); setGame(draft); navigate(`/games/${isNew ? "new" : next.id}/edit`, { state: { from: route.pathname } }); scrollTo(0, 0); }
-  function requireGeminiKey(returnTo) {
+  function requireGeminiKey() {
     const apiKey = localStorage.getItem("jeopardy-gemini-key")?.trim();
     if (apiKey) return apiKey;
     setNotice("Add your Gemini API key in Settings to use the AI builder.");
-    navigate("/settings", { state: { from: returnTo } });
+    setSettingsTab("ai");
+    setSettingsOpen(true);
     return null;
   }
   async function generateDraft(prompt) {
-    const apiKey = requireGeminiKey("/games"); if (!apiKey) return;
-    setGenerating(true); setNotice("");
-    try { const generated = await gemini.generateGame(apiKey, prompt); startEdit(normalize(generated), true); }
-    catch (error) { setNotice(error.message); }
-    finally { setGenerating(false); }
+    const apiKey = requireGeminiKey(); if (!apiKey) return;
+    generationController.current?.abort();
+    const controller = new AbortController(); generationController.current = controller;
+    setGenerationPrompt(prompt); setGenerationError(""); setGenerating(true); setNotice("");
+    try { const generated = await gemini.generateGame(apiKey, prompt, controller.signal); startEdit(normalize(generated), true); }
+    catch (error) { if (error.name !== "AbortError") setGenerationError(error.message || "Gemini could not build this game."); }
+    finally { if (generationController.current === controller) { generationController.current = null; setGenerating(false); } }
   }
+  function cancelGeneration() { generationController.current?.abort(); generationController.current = null; setGenerating(false); }
   async function reviseDraft(instruction, categoryIndex) {
-    const apiKey = requireGeminiKey(route.pathname); if (!apiKey) throw new Error("Add your Gemini API key in Settings, then return to the editor.");
+    const apiKey = requireGeminiKey(); if (!apiKey) throw new Error("Add your Gemini API key in Settings, then send your message again.");
     const revised = await gemini.reviseGame(apiKey, instruction, game, categoryIndex);
     setGame(normalize({ ...revised, id: game.id, createdAt: game.createdAt, updatedAt: game.updatedAt, isPublic: game.isPublic }));
   }
   async function save() { if (!game.title.trim() || game.categories.some((c) => !c.name.trim() || c.clues.some((q) => !q.clue.trim() || !q.response.trim()))) { setNotice("Complete the title, categories, clues, and responses before saving."); return; } setSaving(true); try { const result = await api.saveGame(game); setNotice(result.publicUrl ? "Published. Share link copied to your clipboard." : "Saved privately."); if (result.publicUrl) await navigator.clipboard.writeText(result.publicUrl).catch(() => {}); await loadGames(false); navigate("/games", { replace: true }); } catch (e) { setNotice(e.message); } finally { setSaving(false); } }
-  async function remove(target) { if (!confirm(`Delete “${target.title}”? This cannot be undone.`)) return; try { await api.deleteGame(target.id); await loadGames(false); } catch (e) { setNotice(e.message); } }
+  async function remove() { if (!pendingDelete) return; setDeleting(true); try { await api.deleteGame(pendingDelete.id); setPendingDelete(null); await loadGames(false); setNotice("Game deleted."); } catch (e) { setNotice(e.message); } finally { setDeleting(false); } }
   function copy(target) { navigator.clipboard.writeText(target.publicUrl).then(() => setNotice("Share link copied.")).catch(() => setNotice(target.publicUrl)); }
 
   const guest = isPublicArea;
@@ -266,16 +313,19 @@ export default function App() {
   const playGame = game?.id === playId ? game : games.find((candidate) => candidate.id === playId);
   const editorGame = editorRoute && (editorRoute.params.id === "new" ? game : game?.id === editorRoute.params.id ? game : games.find((candidate) => candidate.id === editorRoute.params.id));
   const isPlay = Boolean(publicPlay || privatePlay);
+  const previewingFromEditor = Boolean(privatePlay && route.state?.from?.includes("/edit"));
 
   if (loading && user === undefined) return <div className="splash"><div className="brand-mark large">J!</div><p>Opening your studio…</p></div>;
   if (!user && !guest) return <Login onLogin={doLogin} onRegister={doRegister} onGuest={() => navigate("/public")} />;
   return <main className={isPlay ? "app-shell play-shell" : "app-shell"}>
-    <Header user={user} guest={guest} onHome={() => { setGame(null); navigate(guest ? "/public" : "/games"); }} onNew={() => startEdit(blankGame(), true)} onSettings={() => navigate("/settings", { state: { from: route.pathname } })} onLogout={doLogout} />
-    {notice && <div className="notice"><span>{notice}</span><button onClick={() => setNotice("")}>×</button></div>}
-    {!isPlay && !editorRoute && !isSettings && <Library games={games} guest={guest} loading={loading} generating={generating} onGenerate={generateDraft} onEdit={startEdit} onPlay={(target) => { setGame(target); navigate(`${guest ? "/public" : "/games"}/${target.id}/play`, { state: { from: guest ? "/public" : "/games" } }); }} onDelete={remove} onNew={() => startEdit(blankGame(), true)} onCopy={copy} />}
+    <Header user={user} guest={guest} onHome={() => { setGame(null); navigate(guest ? "/public" : "/games"); }} onNew={() => startEdit(blankGame(), true)} onSettings={() => { setSettingsTab("account"); setSettingsOpen(true); }} onLogout={doLogout} />
+    {notice && <div className="notice" role="status"><span>{notice}</span><button aria-label="Dismiss message" onClick={() => setNotice("")}>×</button></div>}
+    {!isPlay && !editorRoute && <Library games={games} guest={guest} loading={loading} generating={generating} generationError={generationError} onGenerate={generateDraft} onEdit={startEdit} onPlay={(target) => { setGame(target); navigate(`${guest ? "/public" : "/games"}/${target.id}/play`, { state: { from: guest ? "/public" : "/games" } }); }} onDelete={setPendingDelete} onNew={() => startEdit(blankGame(), true)} onCopy={copy} />}
     {editorRoute && editorGame && <Editor game={editorGame} setGame={setGame} onBack={() => route.state?.from ? navigate(-1) : navigate("/games", { replace: true })} onSave={save} onPreview={() => navigate(`/games/${editorGame.id}/play`, { state: { from: route.pathname } })} onAiEdit={reviseDraft} saving={saving} />}
-    {isPlay && playGame && <Play key={`${guest ? "public" : "private"}-${playGame.id}`} game={playGame} guest={guest} onBack={() => route.state?.from ? navigate(-1) : navigate(guest ? "/public" : "/games", { replace: true })} />}
+    {isPlay && playGame && <Play key={`${guest ? "public" : "private"}-${playGame.id}`} game={playGame} backLabel={guest ? "← Public games" : previewingFromEditor ? "← Back to editor" : "← My games"} onBack={() => route.state?.from ? navigate(-1) : navigate(guest ? "/public" : "/games", { replace: true })} />}
     {(isPlay || editorRoute) && !loading && !(playGame || editorGame) && <section className="route-empty"><h2>Game not found</h2><button className="primary" onClick={() => navigate(guest ? "/public" : "/games")}>Back to games</button></section>}
-    {isSettings && <Settings onClose={() => route.state?.from ? navigate(-1) : navigate("/games", { replace: true })} />}
+    {settingsOpen && <Settings initialTab={settingsTab} onClose={() => setSettingsOpen(false)} />}
+    {generating && <GenerationOverlay prompt={generationPrompt} onCancel={cancelGeneration} />}
+    {pendingDelete && <ConfirmDialog game={pendingDelete} busy={deleting} onCancel={() => setPendingDelete(null)} onConfirm={remove} />}
   </main>;
 }
