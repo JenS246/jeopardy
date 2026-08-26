@@ -1,45 +1,103 @@
 # Classroom Jeopardy Studio
 
-A browser-based classroom review game builder with editable categories, a searchable local game library, team scoring, and replayable game boards. The site and JSON API are served by one small Python process; saved games live in a local SQLite database.
+A React classroom-game builder with a local Django/SQLite backend. Accounts own their games, owners can edit or delete only their own records, and a game can be private or published through a read-only play link.
 
-## Run locally
+## Architecture
 
-Python 3.11 or newer is the only requirement.
+- The Vite/React frontend builds to `site/` for GitHub Pages at `https://jens246.github.io/jeopardy/`.
+- Django REST Framework serves the JSON API on port 8787.
+- User and game data live only in `data/jeopardy.sqlite3` on this machine.
+- Djoser and SimpleJWT provide account and session endpoints. Passwords use Django's Argon2 hasher.
+- The browser keeps a rotating refresh token for up to 30 days. Sign-out blacklists it.
+- django-axes locks a username/IP pair for an hour after five failed logins.
+- Caddy must terminate HTTPS at `https://jeopardy.150-136-117-187.sslip.io` and proxy to port 8787.
+
+The public frontend URL is not a secret. Private operations still require a valid bearer token, and ownership is checked again by the backend.
+
+## Local development
+
+Requires Python 3.11+, Node.js, and npm.
 
 ```bash
 cd /config/projects/jeopardy
-python3 server.py
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+npm ci
+.venv/bin/python django_backend/manage.py migrate
+DJANGO_DEBUG=1 .venv/bin/python django_backend/manage.py runserver 127.0.0.1:8787
+npm run dev
 ```
 
-Open <http://127.0.0.1:8787>. The server binds to loopback by default, so the library is not exposed to other machines. Set `HOST`, `PORT`, or `JEOPARDY_DATA_DIR` to override the defaults.
+Open `http://127.0.0.1:5173/jeopardy/`. Vite proxies `/api` to Django while developing.
 
-To make the app available to trusted devices on the same local network, start it with `HOST=0.0.0.0` and use the host machine's LAN address. Do not expose this API directly to the public internet without adding authentication.
-
-## Data
-
-Games are stored in `data/jeopardy.db`. SQLite manages the database as a regular local file; no Google Sheet or hosted database is required. The database and its temporary WAL files are ignored by Git because they contain user-created data.
-
-Back up the library by stopping the server and copying `data/jeopardy.db` to a safe location.
-
-To import games from a prior Google Apps Script deployment or a compatible JSON export:
+Create an initial account non-interactively:
 
 ```bash
-python3 scripts/import_games.py 'https://script.google.com/macros/s/DEPLOYMENT_ID/exec'
-python3 scripts/import_games.py path/to/export.json
+.venv/bin/python django_backend/manage.py create_owner USERNAME --password 'A long unique password'
 ```
 
-Imports upsert by game ID, so they can be repeated without creating duplicates.
+Users can also create an account from the sign-in screen. Passwords must be at least 12 characters and pass Django's standard password validation.
+
+## Production service
+
+The checked-in PM2 definition starts Gunicorn on `0.0.0.0:8787`:
+
+```bash
+pm2 startOrReload ecosystem.config.cjs
+pm2 save
+```
+
+Port 8787 is intended for the host reverse proxy, not direct Internet exposure. Add `ops/Caddyfile.host` to the host-level Caddy configuration, replacing `<CONTAINER_ADDRESS>` with this container's reachable address, then reload Caddy. The proxy must set `X-Forwarded-Proto: https` (Caddy does this by default).
+
+`ops/backend-services.json` contains the registry record to merge into `/config/backend-services.json`.
+
+## GitHub Pages
+
+Build the deployable static site, then commit and push `site/`:
+
+```bash
+npm run build
+git add site
+git commit -m "Build GitHub Pages frontend"
+git push origin main
+```
+
+The checked-in GitHub Actions workflow publishes `site/` after a push to `main`. Vite uses the `/jeopardy/` base path. Shared games use a query URL such as `https://jens246.github.io/jeopardy/?game=GAME_UUID`, so GitHub Pages does not need SPA rewrite rules.
+
+## Data and backup
+
+The database and generated Django secret are ignored by Git. Back up SQLite safely while the service is running with:
+
+```bash
+.venv/bin/python django_backend/manage.py dbshell
+```
+
+Then run `.backup /safe/path/jeopardy-backup.sqlite3` at the SQLite prompt. Alternatively stop Gunicorn and copy `data/jeopardy.sqlite3`.
+
+To import the older local database after creating its owner:
+
+```bash
+.venv/bin/python django_backend/manage.py import_legacy_games USERNAME --source data/jeopardy.db
+```
 
 ## API
 
-- `GET /api/health` checks the server and database.
-- `GET /api/games?action=list` lists games in most-recently-updated order.
-- `POST /api/games` accepts the existing `{ "action": "save", "game": ... }` and `{ "action": "delete", "id": ... }` request shapes.
+- `GET /api/health` — public health check.
+- `POST /api/auth/users/` — create an account.
+- `POST /api/auth/jwt/create/` — sign in.
+- `POST /api/auth/jwt/refresh/` — rotate the remembered session.
+- `POST /api/auth/jwt/blacklist/` — sign out.
+- `GET /api/games` — list the signed-in user's games.
+- `POST /api/games` — save or delete a game; ownership is enforced.
+- `GET /api/public/games` — list published games without authentication.
+- `GET /api/public/games/<uuid>` — load one published game without authentication.
 
-## Test
+## Verification
 
 ```bash
-python3 -m unittest discover -s tests -v
+npm run build
+.venv/bin/python django_backend/manage.py check --deploy
+.venv/bin/python django_backend/manage.py test library
 ```
 
-The previous `GoogleAppsScript.gs` file remains only as migration reference; it is no longer used at runtime.
+Never commit `data/`, `.env` files, credentials, or generated secret keys.

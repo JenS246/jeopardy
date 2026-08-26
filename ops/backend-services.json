@@ -1,0 +1,10 @@
+[
+  {
+    "name": "jeopardy-local",
+    "project": "/config/projects/jeopardy",
+    "port": 8787,
+    "command": ".venv/bin/gunicorn --chdir django_backend --bind 0.0.0.0:8787 --workers 2 --threads 4 config.wsgi:application",
+    "cwd": "/config/projects/jeopardy",
+    "public_url": "https://jeopardy.150-136-117-187.sslip.io"
+  }
+]
