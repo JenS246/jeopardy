@@ -132,20 +132,32 @@ function Play({ game: initial, onBack, guest }) {
 function Settings({ onClose }) {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [message, setMessage] = useState("");
-  async function updatePassword() {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function updatePassword(event) {
+    event.preventDefault();
+    setError("");
     setMessage("");
+    if (newPassword.length < 12) { setError("Your new password must be at least 12 characters."); return; }
+    if (newPassword !== confirmPassword) { setError("The new passwords do not match."); return; }
+    setBusy(true);
     try {
       await api.changePassword(currentPassword, newPassword);
-      setCurrentPassword(""); setNewPassword(""); setMessage("Password updated.");
-    } catch (error) { setMessage(error.message); }
+      setCurrentPassword(""); setNewPassword(""); setConfirmPassword(""); setMessage("Password updated successfully. Use it the next time you sign in.");
+    } catch (requestError) { setError(requestError.message); }
+    finally { setBusy(false); }
   }
   return <div className="modal"><div className="settings"><button className="close" onClick={onClose}>×</button>
     <p className="eyebrow">ACCOUNT SETTINGS</p><h2>Security</h2>
-    <h3>Change password</h3><label>Current password<input type="password" autoComplete="current-password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} /></label>
+    <form onSubmit={updatePassword}><h3>Change password</h3><label>Current password<input type="password" autoComplete="current-password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} /></label>
     <label>New password<input type="password" autoComplete="new-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} /></label>
-    <button className="secondary wide" disabled={!currentPassword || newPassword.length < 12} onClick={updatePassword}>Update password</button>
-    {message && <p className="settings-message">{message}</p>}
+    <p className="muted password-help">Use at least 12 characters. Avoid common passwords and passwords similar to your username.</p>
+    <label>Confirm new password<input type="password" autoComplete="new-password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} /></label>
+    <button className="primary wide" disabled={busy || !currentPassword || !newPassword || !confirmPassword}>{busy ? "Updating…" : "Update password"}</button>
+    {error && <p className="form-error" role="alert">{error}</p>}
+    {message && <p className="settings-message" role="status">{message}</p>}</form>
   </div></div>;
 }
 
