@@ -47,7 +47,7 @@ pm2 startOrReload ecosystem.config.cjs
 pm2 save
 ```
 
-Port 8787 is intended for the host reverse proxy, not direct Internet exposure. Add `ops/Caddyfile.host` to the host-level Caddy configuration, replacing `<CONTAINER_ADDRESS>` with this container's reachable address, then reload Caddy. The proxy must set `X-Forwarded-Proto: https` (Caddy does this by default).
+Port 8787 is intended for the host reverse proxy, not direct Internet exposure. The host Caddy configuration includes `ops/Caddyfile.host` and proxies to `webtop:8787` over the private Docker network. Caddy sets `X-Forwarded-Proto: https` by default.
 
 `ops/backend-services.json` contains the registry record to merge into `/config/backend-services.json`.
 
