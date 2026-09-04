@@ -223,8 +223,8 @@ function Editor({ game, setGame, onBack, onPreview, onAiEdit, autosaveStatus, on
     setMessages((current) => [...current, { id: crypto.randomUUID(), role: "user", text: request }]);
     setInstruction(""); setAssistantBusy(true);
     try {
-      await onAiEdit(request, categoryIndex);
-      setMessages((current) => [...current, { id: crypto.randomUUID(), role: "assistant", text: `Done — I updated the draft with “${request}”. Review the changes before saving.` }]);
+      const result = await onAiEdit(request, categoryIndex);
+      setMessages((current) => [...current, { id: crypto.randomUUID(), role: "assistant", text: result.message }]);
     } catch (error) {
       setMessages((current) => [...current, { id: crypto.randomUUID(), role: "error", text: error.message || "I couldn’t apply that edit. Please try again." }]);
     }
@@ -471,8 +471,14 @@ export default function App() {
   function cancelGeneration() { generationController.current?.abort(); generationController.current = null; setGenerating(false); }
   async function reviseDraft(instruction, categoryIndex) {
     const apiKey = requireGeminiKey(); if (!apiKey) throw new Error("Add your Gemini API key in Settings, then send your message again.");
-    const revised = await gemini.reviseGame(apiKey, instruction, game, categoryIndex);
-    setGame(normalize({ ...revised, id: game.id, createdAt: game.createdAt, updatedAt: game.updatedAt, visibility: game.visibility }));
+    const original = gameRef.current;
+    const result = await gemini.reviseGame(apiKey, instruction, original, categoryIndex);
+    const revised = normalize({ ...result.game, id: original.id, createdAt: original.createdAt, updatedAt: original.updatedAt, visibility: original.visibility });
+    const changes = gemini.findGameChanges(original, revised);
+    setGame(revised);
+    const shown = changes.slice(0, 3).join(", ");
+    const remaining = changes.length - 3;
+    return { message: `Updated ${shown}${remaining > 0 ? ` and ${remaining} more field${remaining === 1 ? "" : "s"}` : ""}.${result.retried ? " I used the stronger model after the quick edit returned no changes." : ""}` };
   }
   async function remove() { if (!pendingDelete) return; setDeleting(true); try { await api.deleteGame(pendingDelete.id); setPendingDelete(null); await loadGames(false); setNotice("Game deleted."); } catch (e) { setNotice(e.message); } finally { setDeleting(false); } }
   function copy(target) { const url = playUrl(target); navigator.clipboard.writeText(url).then(() => setNotice("Play link copied.")).catch(() => setNotice(url)); }
