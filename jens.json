@@ -1,0 +1,10 @@
+{
+  "title": "Classroom Jeopardy Studio",
+  "description": "Build Jeopardy-style review games and play them with your class.",
+  "section": "make-your-own",
+  "sectionTitle": "Make your own",
+  "tags": ["quiz", "classroom", "teacher"],
+  "build": "VITE_API_URL=https://jens.games/jeopardy/api npx vite build --outDir .jens-build --emptyOutDir",
+  "public": ".jens-build",
+  "legacyBackend": "jeopardy-local (port 8787, also on jeopardy.150-136-117-187.sslip.io); routed at /jeopardy/api via backend-services.json. Not managed by jens publish yet."
+}
