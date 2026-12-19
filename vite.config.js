@@ -2,7 +2,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
 export default defineConfig({
-  base: "/jeopardy/",
+  base: './', // works at any address (see AGENTS.md)
   plugins: [
     react(),
     {
@@ -21,7 +21,4 @@ export default defineConfig({
       },
     },
   },
-  // Keep hashed assets from the previous release so already-open tabs can
-  // still lazy-load PDF/DOCX extractors after a GitHub Pages deployment.
-  build: { outDir: "site", emptyOutDir: false },
 });

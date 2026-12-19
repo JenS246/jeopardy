@@ -1,4 +1,5 @@
-const API_ROOT = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "/api" : "https://jeopardy.150-136-117-187.sslip.io/api");
+// The backend lives under whatever address this page was opened at.
+const API_ROOT = new URL("api", document.baseURI).href;
 const STORAGE_KEY = "classroom-jeopardy-auth-v2";
 
 let tokens = readTokens();

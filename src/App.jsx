@@ -49,7 +49,7 @@ function saveSignature(game) {
 }
 
 function playUrl(game) {
-  return game?.publicUrl || `https://jens246.github.io/jeopardy/#/public/${game?.id}/play`;
+  return `${new URL(".", document.baseURI).href}#/public/${game?.id}/play`;
 }
 
 function VisibilityIcon({ type }) {
@@ -505,7 +505,7 @@ export default function App() {
     <Header user={user} guest={guest} onHome={() => { setGame(null); navigate(guest ? "/public" : "/games"); }} onNew={() => startEdit(blankGame(), true)} onSettings={() => { setSettingsTab("account"); setSettingsOpen(true); }} onLogout={doLogout} />
     {notice && <div className="notice" role="status"><span>{notice}</span><button aria-label="Dismiss message" onClick={() => setNotice("")}>×</button></div>}
     {!isPlay && !editorRoute && <Library games={games} guest={guest} loading={loading} generating={generating} generationError={generationError} onGenerate={generateDraft} onEdit={startEdit} onPlay={(target) => { setGame(target); navigate(`${guest ? "/public" : "/games"}/${target.id}/play`, { state: { from: guest ? "/public" : "/games" } }); }} onDelete={setPendingDelete} onNew={() => startEdit(blankGame(), true)} onShare={setSharingGame} />}
-    {editorRoute && editorGame && <Editor game={editorGame} setGame={setGame} onBack={() => leaveEditor("back")} onPreview={() => leaveEditor("preview")} onAiEdit={reviseDraft} autosaveStatus={autosaveStatus} onRetrySave={() => flushAutosave().catch((error) => setNotice(`Save failed: ${error.message}`))} onCopyLink={() => copy({ publicUrl: `https://jens246.github.io/jeopardy/#/public/${editorGame.id}/play` })} />}
+    {editorRoute && editorGame && <Editor game={editorGame} setGame={setGame} onBack={() => leaveEditor("back")} onPreview={() => leaveEditor("preview")} onAiEdit={reviseDraft} autosaveStatus={autosaveStatus} onRetrySave={() => flushAutosave().catch((error) => setNotice(`Save failed: ${error.message}`))} onCopyLink={() => copy(editorGame)} />}
     {isPlay && playGame && <Play key={`${guest ? "public" : "private"}-${playGame.id}`} game={playGame} backLabel={guest ? "← Public games" : previewingFromEditor ? "← Back to editor" : "← My games"} onBack={() => route.state?.from ? navigate(-1) : navigate(guest ? "/public" : "/games", { replace: true })} />}
     {(isPlay || editorRoute) && !loading && !(playGame || editorGame) && <section className="route-empty"><h2>Game not found</h2><button className="primary" onClick={() => navigate(guest ? "/public" : "/games")}>Back to games</button></section>}
     {settingsOpen && <Settings initialTab={settingsTab} onClose={() => setSettingsOpen(false)} />}
